@@ -8,7 +8,7 @@ Each team may be doing good work. The risk is that nobody can see how all the pl
 
 **DriftWatch** is a way to make those connections easier to see. It brings written evidence from across teams into one place, points out possible risks, and shows the evidence behind each one. The goal is to help people talk about problems earlier—not to make decisions for them.
 
-## The idea—and what exists today
+## What it does
 
 The longer-term idea is to connect information from planning tools, conversations, meeting notes, design documents and engineering work. That could help teams spot repeated work, changing plans, risky dependencies, conflicting decisions and missing approvals.
 
@@ -40,7 +40,7 @@ The implemented screens cover:
 - Upload TXT and Markdown files with details about the team, project, author and source.
 - Let visitors add five public Kafka Jira issues to the Northstar demo, or let an admin import five issues from another public Apache Jira project. Each record keeps its issue link so people and OpenClaw can check the original.
 - Record dependencies and decisions, then update or remove them.
-- Review an audit log and acknowledge, investigate, resolve or assign findings. Dismissals need a reason.
+- Review an audit log and acknowledge, investigate, resolve or assign findings. Dismissals capture a category and reason; unchanged signals stay suppressed, while materially changed candidates reopen.
 - Review in-app notifications and record why one was dismissed.
 - Let an admin schedule checks and send matching findings to team contacts as in-app assignments. The app records these actions for later review.
 
@@ -86,7 +86,7 @@ These screenshots come from the running app. Northstar records are fictional; th
 
 People enter dependencies themselves; DriftWatch does not build a complete map from project tools. Always check a finding against its linked evidence.
 
-## How the current system works
+## How it works
 
 The website is built with React, TypeScript and Vite. The API—the part that saves and retrieves data—uses FastAPI and SQLAlchemy. Local development uses SQLite; the Docker Compose setup uses PostgreSQL. DriftWatch saves teams, projects, evidence, dependencies, decisions, findings, review history and in-app notifications.
 
@@ -96,7 +96,7 @@ The scanner does not understand every connection between teams, build a full dep
 
 ## MCP and OpenClaw
 
-The problem DriftWatch tackles—people working from separate pieces of information—is also why an agent can help. OpenClaw is at the heart of DriftWatch's agent workflow: it gives an AI assistant a way to use DriftWatch's tools and follow the two included skills. After a visitor loads the public Kafka sample in Northstar or an admin imports public Jira issues, OpenClaw can search them with the existing evidence-search tool and receive the original Jira link. The local MCP connection can also search findings, open a finding's source material, run a scan, check the monitoring schedule, run a monitoring cycle and list team assignments. It does not import Jira itself. The tools are limited to the organisation ID configured for that local process.
+The problem DriftWatch tackles—people working from separate pieces of information—is also why an agent can help. OpenClaw is at the heart of DriftWatch's agent workflow: it gives an AI assistant a way to use DriftWatch's tools and follow the three included skills. After a visitor loads the public Kafka sample in Northstar or an admin imports public Jira issues, OpenClaw can search them with the existing evidence-search tool and receive the original Jira link. The local MCP connection can also search findings, open a finding's source material, run a scan, check the monitoring schedule, run a monitoring cycle, list team assignments and review categorized dismissal feedback. The feedback tools are read-only: unchanged dismissed signals stay suppressed, changed candidates reopen, and people—not OpenClaw—decide whether scan rules should change. It does not import Jira itself. The tools are limited to the organisation ID configured for that local process.
 
 OpenClaw helps people ask questions and take the next step without manually searching every screen. It does not replace DriftWatch or decide whether a warning is true. DriftWatch's rules still create the findings, and people still review them. OpenClaw is optional: the website and API work without it.
 
@@ -104,18 +104,20 @@ Admins can also schedule checks and send matching findings to team contacts as i
 
 Application tests used disposable SQLite and PostgreSQL databases with made-up organisation data. In Docker, an admin imported three live issue summaries from Apache Kafka's public Jira project, and a fresh Northstar demo loaded five more. The records appeared in DriftWatch with links to their public Jira pages; resetting the demo removed its five Jira records and kept the Northstar sample. The requests used no Jira credentials and did not write to Jira. The checks that passed were:
 
-- **Backend:** all eleven workflow tests passed in the Docker backend container. They cover sign-in, workspace separation, uploads, scans, decisions, finding actions, audit history, notifications, and both public Jira paths, including tenant scoping and OpenClaw source links. One Starlette/httpx deprecation warning remains.
+- **Backend:** the current thirteen-test workflow suite passed locally, including categorized dismissal reasons, long-reason storage, fingerprint suppression/reopening, legacy-schema adoption, OpenClaw feedback scoping, and monitoring suppression counts. The earlier Docker run passed eleven tests before the feedback feature; one Starlette/httpx deprecation warning remains.
 - **Frontend:** the TypeScript check, production build and three Evidence Library component tests passed in Docker's Node 22 build stage. The screenshot workflow also exercised the demo loader in a real browser; there is no automated browser end-to-end suite yet.
-- **Database migrations:** a fresh SQLite database and the Docker PostgreSQL database both upgraded through the latest migration.
+- **Database migrations:** the earlier Compose check upgraded PostgreSQL through `0003_monitoring`; a disposable SQLite database at that revision now verifies `0004_dismissal_feedback` adds its columns and preserves legacy reasons.
 - **Docker Compose:** the backend and web images built, and the PostgreSQL, backend, monitoring worker and web services started in an isolated Compose project. The database became healthy, the API and web-to-API health checks passed, the frontend served its app shell, and PostgreSQL reached migration `0003_monitoring`.
-- **MCP tools:** a Python test client connected to the local server and called all seven tools. The monitoring cycle created six sample findings and five in-app assignments. A separate check confirmed that MCP search returned an imported Jira issue with its original link.
-- **OpenClaw:** its MCP check found all seven tools without errors, and both skills were discovered. An isolated Gateway passed its sign-in-protected health check.
+- **MCP tools:** a prior Python test client called the original seven tools. The current workflow regression confirms nine tools are registered and directly tests the two new feedback functions, including tenant isolation. The expanded list has not yet been re-probed over stdio.
+- **OpenClaw:** the earlier MCP check found the original seven tools without errors and discovered two skills. The third skill and expanded nine-tool inventory need a fresh Gateway discovery check. An isolated Gateway previously passed its sign-in-protected health check.
 - **Copilot CLI:** a real read-only call to the monitoring-status tool returned `enabled: false` and an interval of 60 minutes.
 - **Claude Code:** it connected to the MCP server, but there were not enough account credits to test an agent call.
 
-Some checks could not be completed. The OpenClaw Gateway agent could not call a tool because no AI model was configured, and the Claude Code agent call was blocked by insufficient account credits. There is no browser-based end-to-end test yet. The Jira example is only a small, manual import from public Apache Jira; private Jira, Slack, Teams and GitHub connections are not implemented, and DriftWatch does not send email or chat messages. These local checks are useful evidence, but they are not proof that DriftWatch is production-ready. More setup detail is in [OPENCLAW_SETUP.md](OPENCLAW_SETUP.md), [MCP_SETUP.md](MCP_SETUP.md) and [TESTING.md](TESTING.md).
+More setup detail is in [OPENCLAW_SETUP.md](OPENCLAW_SETUP.md), [MCP_SETUP.md](MCP_SETUP.md) and [TESTING.md](TESTING.md).
 
-## Demo walkthrough
+## Demo
+
+Pre-requisite: clone the [repo](https://github.com/ujjavala/drift-watch)
 
 The fictional Northstar sample data lets you try the workflow:
 

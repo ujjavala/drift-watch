@@ -1,14 +1,15 @@
 # OpenClaw integration
 
-DriftWatch now includes an OpenClaw-ready local stdio MCP server, organization-scoped monitoring tools, two repository skills, and an admin-controlled scheduled-monitoring worker. OpenClaw is optional: the web app and scheduler work without it.
+DriftWatch now includes an OpenClaw-ready local stdio MCP server, organization-scoped monitoring and feedback tools, three repository skills, and an admin-controlled scheduled-monitoring worker. OpenClaw is optional: the web app and scheduler work without it.
 
 ## What is delivered
 
 - The backend can run a monitoring cycle for one organization, persist run history, and route active findings to configured stakeholders as in-app assignments.
 - An optional worker polls enabled schedules. In Docker Compose it runs as the `monitor` service; local deployments can run `backend/monitor_worker.py` beside the API.
 - OpenClaw can call `run_monitoring_cycle`, `get_monitoring_status`, and `list_routed_assignments` through the DriftWatch MCP server.
+- OpenClaw can inspect categorized dismissal feedback and aggregate patterns with read-only tools. Exact unchanged candidates remain suppressed; materially changed candidates reopen. OpenClaw cannot change scan rules or finding state.
 - After a workspace admin imports public Apache Jira issues—or a visitor loads the Kafka sample in the Northstar demo—OpenClaw can find them with `search_evidence` and see each original issue link.
-- Two OpenClaw AgentSkills are included under `skills/`: `driftwatch-monitor` and `driftwatch-routing`.
+- Three OpenClaw AgentSkills are included under `skills/`: `driftwatch-monitor`, `driftwatch-routing`, and `driftwatch-feedback`.
 
 Jira importing is done through the DriftWatch web app, not an MCP tool. The admin path is authenticated; the demo path is fixed to five public Kafka issues and works only in the non-production sample workspace. Neither connects to private Jira or runs an automatic sync. Routing does not send email, chat messages, webhooks, or other external notifications. A recipient is a configured stakeholder label/contact, not proof of a registered DriftWatch account or message delivery. The scanner uses deterministic rules over stored evidence; findings need human review.
 
@@ -37,15 +38,15 @@ In local development, start the scheduled worker from `backend/` with the same d
 
 ## Skills and actual verification
 
-When the repository is the OpenClaw workspace, its `skills/` directory is a workspace skill root. Start a new session or refresh skills after changing them, verify discovery with `openclaw skills list`, then invoke `/driftwatch-monitor` or `/driftwatch-routing` and confirm the agent uses the corresponding DriftWatch MCP tools. Limit tool access to trusted sessions.
+When the repository is the OpenClaw workspace, its `skills/` directory is a workspace skill root. Start a new session or refresh skills after changing them, verify discovery with `openclaw skills list`, then invoke `/driftwatch-monitor`, `/driftwatch-routing`, or `/driftwatch-feedback` and confirm the agent uses the corresponding DriftWatch MCP tools. Limit tool access to trusted sessions.
 
 ### Local smoke-test results
 
 Application and MCP checks used a disposable SQLite database and synthetic organization, not customer data.
 
-- **MCP tools:** A Python MCP client initialized the stdio server, listed and called all seven tools, and passed search, evidence, status, scan, monitoring-cycle, and assignment assertions. The cycle completed with six findings and five routed assignments.
+- **MCP tools:** A Python MCP client initialized the stdio server and validated the original seven tools. The current workflow regression directly exercises both new feedback functions, including tenant scoping; the expanded nine-tool inventory has not yet been re-probed through the MCP transport.
 - **Public Jira evidence:** The isolated Docker/PostgreSQL app imported three live Apache Kafka issues without credentials. A search through the shared MCP evidence implementation returned an imported issue and its public Jira URL.
-- **OpenClaw CLI:** `openclaw mcp doctor driftwatch --probe` reported `driftwatch: ok`; `openclaw mcp probe driftwatch --json` found seven tools with no diagnostics. `openclaw skills list` found both repository skills eligible, model-visible, and user-invocable.
+- **OpenClaw CLI:** The prior `openclaw mcp doctor driftwatch --probe` reported `driftwatch: ok`; `openclaw mcp probe driftwatch --json` found the original seven tools with no diagnostics. The current nine-tool inventory and third skill should be re-probed after refreshing the Gateway's skill cache.
 - **OpenClaw Gateway:** An isolated OpenClaw 2026.12.17 Gateway started on loopback and its authenticated RPC health check passed. A Gateway-hosted agent turn was attempted but could not call a tool because the isolated profile had no model configured. Gateway-hosted DriftWatch tool invocation remains unverified.
 - **Claude Code:** `claude mcp list` reported the DriftWatch server connected. An agent turn was attempted but stopped before inference because the account reported insufficient credits.
 - **Copilot CLI:** A real read-only agent turn invoked `driftwatch-get_monitoring_status` and returned `enabled: false`, `interval_minutes: 60`.

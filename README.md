@@ -25,6 +25,7 @@ On first visit, DriftWatch opens an isolated Northstar sample workspace automati
 - Record decisions linked to initiatives or evidence; conflicting accepted decisions are flagged on a scan.
 - Run deterministic heuristic checks for cross-team overlap, capability reuse, commitment drift, architecture divergence, dependency risk, decision conflicts and selected security-approval gaps.
 - Review linked evidence, acknowledge/investigate/resolve/dismiss or assign findings, and inspect the workspace audit log.
+- Record a dismissal category and reason; unchanged candidate fingerprints stay suppressed, while materially changed signals reopen. OpenClaw can review feedback patterns through read-only, tenant-scoped tools but cannot change rules or finding state.
 - Review in-app notifications and acknowledge or dismiss them with a reason.
 - Query tenant-scoped findings, evidence and scan data through the local MCP server; evidence search includes source links for OpenClaw.
 - Configure an admin-controlled monitoring schedule, inspect run history, and manually run a monitoring cycle.

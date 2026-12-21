@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import hmac
 import hashlib
+import json
 import logging
 import math
 import re
@@ -10,7 +11,7 @@ import secrets
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 import jwt
@@ -30,6 +31,16 @@ if ENVIRONMENT == "production" and not JWT_SECRET:
     raise RuntimeError("JWT_SECRET must be set in production")
 JWT_SECRET = JWT_SECRET or "local-development-only-change-before-deploy"
 COOKIE_SECURE = ENVIRONMENT == "production"
+# Bump this when scan-rule semantics change so old dismissals do not suppress a new interpretation.
+SCAN_RULE_VERSION = "1"
+DISMISSAL_FEEDBACK_CATEGORIES = {
+    "false_positive",
+    "stale_evidence",
+    "duplicate",
+    "expected_behavior",
+    "evidence_quality",
+    "other",
+}
 if DATABASE_URL:
     engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 else:
@@ -123,6 +134,7 @@ class Finding(Base):
     severity: Mapped[str] = mapped_column(String(20))
     confidence: Mapped[float] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(30), default="New")
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     teams: Mapped[list[str]] = mapped_column(JSON, default=list)
     initiatives: Mapped[list[str]] = mapped_column(JSON, default=list)
     evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -139,6 +151,9 @@ class AuditEvent(Base):
     organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), index=True)
     finding_id: Mapped[str] = mapped_column(String, index=True)
     action: Mapped[str] = mapped_column(String(80))
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    feedback_category: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    finding_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     actor: Mapped[str] = mapped_column(String(120), default="Demo user")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
 
@@ -176,6 +191,7 @@ class MonitoringRun(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     findings_count: Mapped[int] = mapped_column(default=0)
+    suppressed_count: Mapped[int] = mapped_column(default=0)
     routed_count: Mapped[int] = mapped_column(default=0)
     unrouted_count: Mapped[int] = mapped_column(default=0)
     error: Mapped[str] = mapped_column(Text, default="")
@@ -245,8 +261,11 @@ def initialize_schema() -> None:
             "teams": {"is_demo": "BOOLEAN DEFAULT 0"},
             "initiatives": {"is_demo": "BOOLEAN DEFAULT 0"},
             "evidence": {"organization_id": "VARCHAR", "initiative_id": "VARCHAR", "source_url": "VARCHAR(2048) DEFAULT ''", "author": "VARCHAR(320) DEFAULT ''", "content_hash": "VARCHAR(64) DEFAULT ''", "is_demo": "BOOLEAN DEFAULT 0"},
-            "findings": {"organization_id": "VARCHAR"},
-            "audit_events": {"organization_id": "VARCHAR"},
+            "findings": {"organization_id": "VARCHAR", "fingerprint": "VARCHAR(64)"},
+            "audit_events": {"organization_id": "VARCHAR", "reason": "TEXT",
+                             "feedback_category": "VARCHAR(40)",
+                             "finding_fingerprint": "VARCHAR(64)"},
+            "monitoring_runs": {"suppressed_count": "INTEGER NOT NULL DEFAULT 0"},
         }
         for table, columns in additions.items():
             if table in inspector.get_table_names():
@@ -254,6 +273,11 @@ def initialize_schema() -> None:
                 for column_name, definition in columns.items():
                     if column_name not in existing_columns:
                         connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {column_name} {definition}")
+        if "audit_events" in inspector.get_table_names():
+            connection.exec_driver_sql(
+                "UPDATE audit_events SET reason = substr(action, 10), action = 'dismiss' "
+                "WHERE action LIKE 'dismiss: %' AND reason IS NULL"
+            )
         org_id = connection.execute(select(Organization.id).limit(1)).scalar_one_or_none()
         if org_id is None:
             org_id = str(uuid4())
@@ -704,13 +728,102 @@ DEMO_EVIDENCE = [
 
 def as_finding(f: Finding) -> dict[str, Any]:
     return {"id": f.id, "type": f.type, "title": f.title, "description": f.description, "severity": f.severity,
-            "confidence": f.confidence, "status": f.status, "teams": f.teams, "initiatives": f.initiatives,
+            "confidence": f.confidence, "status": f.status, "fingerprint": f.fingerprint,
+            "teams": f.teams, "initiatives": f.initiatives,
             "evidence_ids": f.evidence_ids, "impact": f.impact, "actions": f.actions, "owner": f.owner,
             "created_at": f.created_at.isoformat(), "updated_at": f.updated_at.isoformat()}
 
 
 def evidence_rows(db, organization_id: str) -> list[Evidence]:
     return list(db.scalars(select(Evidence).where(Evidence.organization_id == organization_id).order_by(Evidence.created_at.desc())))
+
+
+FindingCandidate = tuple[str, str, str, str, float, list[str], list[str], list[str], str, list[str]]
+
+
+def candidate_fingerprint(candidate: FindingCandidate, evidence_by_id: dict[str, Evidence]) -> str:
+    typ, title, description, severity, confidence, affected_teams, initiative_names, evidence_ids, impact, actions = candidate
+    evidence = []
+    for evidence_id in sorted(set(evidence_ids)):
+        source = evidence_by_id.get(evidence_id)
+        evidence.append({
+            "id": evidence_id,
+            "title": source.title if source else "",
+            "kind": source.kind if source else "",
+            "team": source.team if source else "",
+            "initiative_id": source.initiative_id if source else None,
+            "source_url": source.source_url if source else "",
+            "author": source.author if source else "",
+            "content_hash": hashlib.sha256(source.content.encode("utf-8")).hexdigest() if source else "",
+        })
+    fingerprint_input = {
+        "rule_version": SCAN_RULE_VERSION,
+        "type": typ,
+        "title": title,
+        "description": description,
+        "severity": severity,
+        "confidence": confidence,
+        "teams": sorted(set(affected_teams)),
+        "initiatives": sorted(set(initiative_names)),
+        "evidence": evidence,
+        "impact": impact,
+        "actions": actions,
+    }
+    canonical = json.dumps(fingerprint_input, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def reconcile_dismissal_feedback(
+    db,
+    organization_id: str,
+    finding: Finding,
+    previous_fingerprint: str | None,
+    fingerprint: str,
+    was_legacy_dismissal: bool,
+    was_dismissed: bool,
+    was_resolved: bool,
+) -> None:
+    if was_resolved:
+        finding.status = "Resolved"
+        return
+    if was_legacy_dismissal:
+        legacy_feedback = db.scalar(select(AuditEvent).where(
+            AuditEvent.organization_id == organization_id,
+            AuditEvent.finding_id == finding.id,
+            AuditEvent.action == "dismiss",
+            AuditEvent.finding_fingerprint.is_(None),
+        ).order_by(AuditEvent.created_at.desc()).limit(1))
+        if legacy_feedback:
+            legacy_feedback.finding_fingerprint = fingerprint
+        return
+
+    matching_feedback = db.scalar(select(AuditEvent).where(
+        AuditEvent.organization_id == organization_id,
+        AuditEvent.finding_id == finding.id,
+        AuditEvent.action == "dismiss",
+        AuditEvent.finding_fingerprint == fingerprint,
+    ).order_by(AuditEvent.created_at.desc()).limit(1))
+    notification = db.scalar(select(Notification).where(
+        Notification.organization_id == organization_id,
+        Notification.finding_id == finding.id))
+
+    if matching_feedback:
+        finding.status = "Dismissed"
+        if notification:
+            notification.status = "Dismissed"
+            notification.response = matching_feedback.reason or "Previously dismissed for this unchanged signal"
+        else:
+            db.add(Notification(organization_id=organization_id, finding_id=finding.id,
+                                status="Dismissed", response=matching_feedback.reason or ""))
+    elif was_dismissed and previous_fingerprint != fingerprint:
+        finding.status = "New"
+        if notification:
+            notification.status = "Unread"
+            notification.response = ""
+        else:
+            db.add(Notification(organization_id=organization_id, finding_id=finding.id))
+        db.add(AuditEvent(organization_id=organization_id, finding_id=finding.id,
+                          actor="DriftWatch scanner", action="finding_reopened"))
 
 
 def scan(db, organization_id: str) -> list[Finding]:
@@ -753,7 +866,7 @@ def scan(db, organization_id: str) -> list[Finding]:
     for doc in unmatched:
         contexts[f"evidence:{doc.id}"] = {"name": doc.title, "team": doc.team, "body": doc.title + " " + doc.content, "evidence": [doc]}
 
-    candidates: list[tuple[str, str, str, str, float, list[str], list[str], list[str], str, list[str]]] = []
+    candidates: list[FindingCandidate] = []
     context_rows = list(contexts.values())
     for index, left in enumerate(context_rows):
         if not left["evidence"]:
@@ -858,16 +971,24 @@ def scan(db, organization_id: str) -> list[Finding]:
                            ["Confirm the delivery plan with the dependency owner", "Review downstream milestones and agree a mitigation"]))
 
     existing = {f.title: f for f in db.scalars(select(Finding).where(Finding.organization_id == organization_id))}
+    evidence_by_id = {doc.id: doc for doc in docs}
     result = []
-    for typ, title, description, severity, confidence, affected_teams, initiative_names, eids, impact, actions in candidates:
+    for candidate in candidates:
+        typ, title, description, severity, confidence, affected_teams, initiative_names, eids, impact, actions = candidate
+        fingerprint = candidate_fingerprint(candidate, evidence_by_id)
         f = existing.get(title)
         if f is None:
             f = Finding(organization_id=organization_id, type=typ, title=title, description=description, severity=severity, confidence=confidence,
-                        teams=affected_teams, initiatives=initiative_names, evidence_ids=eids, impact=impact, actions=actions)
+                        teams=affected_teams, initiatives=initiative_names, evidence_ids=eids, impact=impact,
+                        actions=actions, fingerprint=fingerprint)
             db.add(f)
             db.flush()
             db.add(Notification(organization_id=organization_id, finding_id=f.id))
-        elif f.status not in ("Resolved", "Dismissed"):
+        else:
+            previous_fingerprint = f.fingerprint
+            was_legacy_dismissal = f.status == "Dismissed" and previous_fingerprint is None
+            was_dismissed = f.status == "Dismissed"
+            was_resolved = f.status == "Resolved"
             f.description = description
             f.severity = severity
             f.confidence = confidence
@@ -876,7 +997,12 @@ def scan(db, organization_id: str) -> list[Finding]:
             f.evidence_ids = eids
             f.impact = impact
             f.actions = actions
+            f.fingerprint = fingerprint
             f.updated_at = datetime.now(timezone.utc)
+            reconcile_dismissal_feedback(
+                db, organization_id, f, previous_fingerprint, fingerprint,
+                was_legacy_dismissal, was_dismissed, was_resolved,
+            )
         result.append(f)
     db.commit()
     return result
@@ -886,7 +1012,8 @@ def monitoring_run_view(run: MonitoringRun) -> dict[str, Any]:
     return {"id": run.id, "trigger": run.trigger, "status": run.status,
             "started_at": run.started_at.isoformat(),
             "finished_at": run.finished_at.isoformat() if run.finished_at else None,
-            "findings_count": run.findings_count, "routed_count": run.routed_count,
+            "findings_count": run.findings_count, "suppressed_count": run.suppressed_count,
+            "routed_count": run.routed_count,
             "unrouted_count": run.unrouted_count, "error": run.error}
 
 
@@ -945,6 +1072,7 @@ def run_monitoring_cycle(organization_id: str, trigger: str = "manual") -> dict[
                                "teams": finding.teams, "recipients": routed_to})
 
             run.findings_count = len(findings)
+            run.suppressed_count = sum(finding.status == "Dismissed" for finding in findings)
             run.unrouted_count = unrouted_count
             run.status = "completed"
             run.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -1041,16 +1169,25 @@ def get_finding(finding_id: str, user: Annotated[User, Depends(current_user)]):
 class FindingAction(BaseModel):
     action: str = Field(pattern="^(acknowledge|investigate|resolve|dismiss|assign)$")
     owner: str | None = None
-    reason: str | None = None
+    reason: str | None = Field(default=None, max_length=1000)
+    feedback_category: Literal[
+        "false_positive", "stale_evidence", "duplicate", "expected_behavior", "evidence_quality", "other",
+    ] = "other"
+
+
+def validate_finding_action(payload: FindingAction) -> str | None:
+    reason = (payload.reason or "").strip() if payload.action == "dismiss" else None
+    if payload.action == "dismiss" and not reason:
+        raise HTTPException(422, "A reason is required to dismiss a finding")
+    if payload.action == "assign" and not (payload.owner or "").strip():
+        raise HTTPException(422, "An owner is required")
+    return reason
 
 
 @app.post("/api/findings/{finding_id}/actions")
 def finding_action(finding_id: str, payload: FindingAction, user: Annotated[User, Depends(current_user)]):
     status = {"acknowledge": "Acknowledged", "investigate": "Investigating", "resolve": "Resolved", "dismiss": "Dismissed", "assign": "Action required"}[payload.action]
-    if payload.action == "dismiss" and not (payload.reason or "").strip():
-        raise HTTPException(422, "A reason is required to dismiss a finding")
-    if payload.action == "assign" and not (payload.owner or "").strip():
-        raise HTTPException(422, "An owner is required")
+    reason = validate_finding_action(payload)
     with Session() as db:
         f = db.scalar(select(Finding).where(Finding.id == finding_id, Finding.organization_id == user.organization_id))
         if not f:
@@ -1062,8 +1199,16 @@ def finding_action(finding_id: str, payload: FindingAction, user: Annotated[User
             notification_status = "Acknowledged" if payload.action == "acknowledge" else "Dismissed"
             for notification in db.scalars(select(Notification).where(Notification.finding_id == f.id, Notification.organization_id == user.organization_id, Notification.status == "Unread")):
                 notification.status = notification_status
-                notification.response = payload.reason or payload.action.capitalize()
-        db.add(AuditEvent(organization_id=user.organization_id, finding_id=f.id, actor=user.email, action=payload.action + (": " + payload.reason if payload.reason else "")))
+                notification.response = reason or payload.action.capitalize()
+        db.add(AuditEvent(
+            organization_id=user.organization_id,
+            finding_id=f.id,
+            actor=user.email,
+            action=payload.action,
+            reason=reason,
+            feedback_category=payload.feedback_category if payload.action == "dismiss" else None,
+            finding_fingerprint=f.fingerprint if payload.action == "dismiss" else None,
+        ))
         db.commit()
         return as_finding(f)
 
@@ -1440,7 +1585,10 @@ def audit(user: Annotated[User, Depends(current_user)]):
                 finding = db.get(Finding, event.finding_id)
                 subject = finding.title if finding else event.finding_id
             result.append({"finding_id": event.finding_id, "subject_type": subject_type, "subject": subject,
-                           "action": event.action, "actor": event.actor, "created_at": event.created_at.isoformat()})
+                           "action": event.action, "reason": event.reason,
+                           "feedback_category": event.feedback_category,
+                           "finding_fingerprint": event.finding_fingerprint,
+                           "actor": event.actor, "created_at": event.created_at.isoformat()})
         return result
 
 
@@ -1499,7 +1647,13 @@ def respond_to_notification(notification_id: str, payload: NotificationAction, u
         if not notification:
             raise HTTPException(404, "Notification not found")
         notification.status = "Acknowledged" if payload.action == "acknowledge" else "Dismissed"
-        notification.response = (payload.reason or "Acknowledged")[:1000]
-        db.add(AuditEvent(organization_id=user.organization_id, finding_id=notification.finding_id, actor=user.email, action=f"notification_{payload.action}: {notification.response}"))
+        notification.response = (payload.reason or "").strip() if payload.action == "dismiss" else "Acknowledged"
+        db.add(AuditEvent(
+            organization_id=user.organization_id,
+            finding_id=notification.finding_id,
+            actor=user.email,
+            action=f"notification_{payload.action}",
+            reason=notification.response if payload.action == "dismiss" else None,
+        ))
         db.commit()
         return {"id": notification.id, "status": notification.status, "response": notification.response}

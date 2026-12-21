@@ -29,6 +29,33 @@ def evidence_multipart(filename, content, *, team="Unassigned", initiative_id=""
     }
 
 
+def test_startup_adopts_legacy_dismissal_reason(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine, inspect
+
+    legacy_engine = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    with legacy_engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE audit_events (id VARCHAR PRIMARY KEY, finding_id VARCHAR, "
+            "action VARCHAR(80), actor VARCHAR(120), created_at DATETIME)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO audit_events VALUES "
+            "('legacy-event', 'legacy-finding', 'dismiss: Keep this reason', 'owner@example.com', '2026-01-01 00:00:00')"
+        )
+
+    monkeypatch.setattr(main, "engine", legacy_engine)
+    main.initialize_schema()
+
+    with legacy_engine.connect() as connection:
+        event = connection.exec_driver_sql(
+            "SELECT action, reason FROM audit_events WHERE id = 'legacy-event'"
+        ).one()
+        monitoring_columns = {column["name"] for column in inspect(connection).get_columns("monitoring_runs")}
+    assert event == ("dismiss", "Keep this reason")
+    assert "suppressed_count" in monitoring_columns
+    legacy_engine.dispose()
+
+
 def test_demo_scan_and_evidence_workflow():
     registration = client.post("/api/auth/register", json={"organization": "Test Org", "email": "owner@example.com", "password": "CorrectHorseBattery9!"})
     assert registration.status_code == 201
@@ -63,6 +90,108 @@ def test_demo_scan_and_evidence_workflow():
 def test_action_validation():
     response = client.post("/api/findings/not-real/actions", json={"action": "dismiss"}, headers=csrf_headers())
     assert response.status_code == 422
+
+
+def test_dismissal_feedback_is_scoped_visible_to_openclaw_and_fingerprint_aware(monkeypatch):
+    visitor = TestClient(app)
+    assert visitor.post("/api/demo/start").status_code == 200
+    headers = {"X-CSRF-Token": visitor.cookies["dw_csrf"]}
+    identity = visitor.get("/api/auth/me").json()
+    with main.Session() as db:
+        organization_id = db.scalar(select(main.User).where(
+            main.User.email == identity["email"])).organization_id
+
+    dependency_row = next(item for item in visitor.get("/api/dependencies").json()
+                          if item["description"].startswith("Customer Hub launch depends"))
+    original_description = dependency_row["description"]
+    findings = visitor.get("/api/findings").json()
+    dependency_finding = next(item for item in findings if item["type"] == "dependency_risk")
+    reason = "This dependency is already covered by the shared contract. " * 4
+    dismissed = visitor.post(f"/api/findings/{dependency_finding['id']}/actions", json={
+        "action": "dismiss", "feedback_category": "false_positive", "reason": reason,
+    }, headers=headers)
+    assert dismissed.status_code == 200
+    assert dismissed.json()["status"] == "Dismissed"
+    invalid_category = visitor.post(f"/api/findings/{dependency_finding['id']}/actions", json={
+        "action": "dismiss", "feedback_category": "not_a_category", "reason": "Invalid category test",
+    }, headers=headers)
+    assert invalid_category.status_code == 422
+    oversized_reason = visitor.post(f"/api/findings/{dependency_finding['id']}/actions", json={
+        "action": "dismiss", "feedback_category": "other", "reason": "x" * 1001,
+    }, headers=headers)
+    assert oversized_reason.status_code == 422
+
+    audit = next(item for item in visitor.get("/api/audit").json()
+                 if item["finding_id"] == dependency_finding["id"] and item["action"] == "dismiss")
+    assert audit["feedback_category"] == "false_positive"
+    assert audit["reason"] == reason.strip()
+    open_notification = next(item for item in visitor.get("/api/notifications").json()
+                             if item["status"] == "Unread")
+    notification_reason = "This notification can be closed after review. " * 5
+    notification_dismissal = visitor.post(
+        f"/api/notifications/{open_notification['id']}/actions",
+        json={"action": "dismiss", "reason": notification_reason}, headers=headers,
+    )
+    assert notification_dismissal.status_code == 200
+    notification_audit = next(item for item in visitor.get("/api/audit").json()
+                              if item["finding_id"] == open_notification["finding_id"]
+                              and item["action"] == "notification_dismiss")
+    assert notification_audit["reason"] == notification_reason.strip()
+
+    monkeypatch.setenv("DRIFTWATCH_MCP_ORGANIZATION_ID", organization_id)
+    from mcp_server import list_dismissal_feedback, summarize_dismissal_feedback
+    from mcp_server import mcp
+
+    import asyncio
+    tool_names = {tool.name for tool in asyncio.run(mcp.list_tools())}
+    assert len(tool_names) == 9
+    assert {"list_dismissal_feedback", "summarize_dismissal_feedback"} <= tool_names
+    feedback = list_dismissal_feedback()
+    assert len(feedback) == 1
+    assert feedback[0]["finding_id"] == dependency_finding["id"]
+    assert feedback[0]["category"] == "false_positive"
+    assert feedback[0]["reason"] == reason.strip()
+    assert feedback[0]["matches_current_candidate"] is True
+    feedback_summary = summarize_dismissal_feedback()
+    assert feedback_summary["total_dismissal_events"] == 1
+    assert feedback_summary["by_category"] == {"false_positive": 1}
+    assert feedback_summary["by_fingerprint_state"] == {"same_candidate": 1}
+
+    unchanged_scan = visitor.post("/api/scan", headers=headers)
+    assert unchanged_scan.status_code == 200
+    current = visitor.get(f"/api/findings/{dependency_finding['id']}").json()
+    assert current["status"] == "Dismissed"
+
+    changed = visitor.patch(f"/api/dependencies/{dependency_row['id']}", json={
+        "description": original_description + " Updated acceptance criteria.",
+    }, headers=headers)
+    assert changed.status_code == 200
+    changed_scan = visitor.post("/api/scan", headers=headers)
+    assert changed_scan.status_code == 200
+    assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "New"
+
+    restored = visitor.patch(f"/api/dependencies/{dependency_row['id']}", json={
+        "description": original_description,
+    }, headers=headers)
+    assert restored.status_code == 200
+    restored_scan = visitor.post("/api/scan", headers=headers)
+    assert restored_scan.status_code == 200
+    assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "Dismissed"
+    monitoring = main.run_monitoring_cycle(organization_id)
+    assert monitoring["status"] == "completed"
+    assert monitoring["suppressed_count"] >= 1
+
+    outsider = TestClient(app)
+    outsider.post("/api/auth/register", json={
+        "organization": "Feedback Isolation Org", "email": "feedback-outsider@example.com",
+        "password": "CorrectHorseBattery9!",
+    })
+    outsider_identity = outsider.get("/api/auth/me").json()
+    with main.Session() as db:
+        outsider_org = db.scalar(select(main.User).where(
+            main.User.email == outsider_identity["email"])).organization_id
+    monkeypatch.setenv("DRIFTWATCH_MCP_ORGANIZATION_ID", outsider_org)
+    assert list_dismissal_feedback() == []
 
 
 def test_tenant_isolation_and_csrf():

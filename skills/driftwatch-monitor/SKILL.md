@@ -18,7 +18,7 @@ Use the connected `driftwatch` MCP server:
 
 1. If the user asks about current configuration or the latest run, call `driftwatch__get_monitoring_status` and report the returned values.
 2. If the user explicitly asks to run a cycle, call `driftwatch__run_monitoring_cycle` once. Do not retry automatically after an error or timeout; report the uncertainty and ask before retrying.
-3. Report the returned run status, finding count, routed count, and unrouted count. Explain any returned error using its provided text.
+3. Report the returned run status, finding count, suppressed count, routed count, and unrouted count when present. Explain any returned error using its provided text; suppressed findings remain available for human review in the app.
 4. State that findings come from DriftWatch's deterministic rules over stored evidence and require human review. Do not describe them as AI-verified conclusions.
 5. A schedule is active only when the returned schedule says `enabled: true`. If scheduling is requested but disabled, explain that an organization administrator must enable it in DriftWatch's Monitoring page; this MCP server cannot change schedules.
 

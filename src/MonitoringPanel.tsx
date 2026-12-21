@@ -5,7 +5,7 @@ import './monitoring.css';
 type Schedule = { enabled: boolean; interval_minutes: number; next_run_at: string | null; last_run_at: string | null };
 type Team = { id: string; name: string };
 type Route = { id: string; team_name: string; recipient: string; enabled: boolean };
-type Run = { id: string; trigger: string; status: string; started_at: string; finished_at: string | null; findings_count: number; routed_count: number; unrouted_count: number; error: string };
+type Run = { id: string; trigger: string; status: string; started_at: string; finished_at: string | null; findings_count: number; suppressed_count: number; routed_count: number; unrouted_count: number; error: string };
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const csrf = document.cookie.split('; ').find((value) => value.startsWith('dw_csrf='))?.split('=')[1];
@@ -65,7 +65,7 @@ export function MonitoringPanel() {
     try {
       const run = await request<Run>('/api/monitoring/run', { method: 'POST' });
       await refresh();
-      setNotice(`Monitoring ${run.status}: ${run.findings_count} findings checked, ${run.routed_count} new stakeholder routes.`);
+      setNotice(`Monitoring ${run.status}: ${run.findings_count} findings checked, ${run.suppressed_count} dismissed signals suppressed, ${run.routed_count} new stakeholder routes.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Could not run monitoring');
     } finally { setBusy(false); }
@@ -134,7 +134,7 @@ export function MonitoringPanel() {
 
     <section className="panel monitoring-card monitoring-runs">
       <div className="panel-head"><div><div className="section-title">Recent monitoring runs</div><p>Run history includes manual, scheduled and OpenClaw-triggered cycles.</p></div></div>
-      {runs.map((run) => <article className="monitoring-run" key={run.id}><div><b>{run.status}</b><small>{run.trigger} · {new Date(run.started_at).toLocaleString()}</small>{run.error && <small className="monitoring-error">{run.error}</small>}</div><span>{run.findings_count} findings</span><span>{run.routed_count} routed</span><span>{run.unrouted_count} unrouted</span></article>)}
+      {runs.map((run) => <article className="monitoring-run" key={run.id}><div><b>{run.status}</b><small>{run.trigger} · {new Date(run.started_at).toLocaleString()}</small>{run.error && <small className="monitoring-error">{run.error}</small>}</div><span>{run.findings_count} findings</span><span>{run.suppressed_count} suppressed</span><span>{run.routed_count} routed</span><span>{run.unrouted_count} unrouted</span></article>)}
       {!runs.length && <p className="management-empty">No monitoring runs yet. Run one now or enable a schedule.</p>}
     </section>
   </div>;

@@ -74,12 +74,13 @@ function AuthScreen({busy,onSubmit,onTryDemo,notice,clearNotice}:{busy:boolean;o
 
 function FindingActions({onAction}:{onAction:(action:string,payload:Record<string,string>)=>Promise<void>}){
  const [reason,setReason]=useState('');
+ const [feedbackCategory,setFeedbackCategory]=useState('');
  const [owner,setOwner]=useState('');
  return <div className="finding-action-controls">
   <button className="btn btn-light" onClick={()=>void onAction('acknowledge',{})}><Check size={15}/> Acknowledge</button>
   <button className="btn btn-light" onClick={()=>void onAction('investigate',{})}>Investigate</button>
   <button className="btn btn-primary" onClick={()=>void onAction('resolve',{})}>Resolve</button>
   <div className="finding-action-field"><input maxLength={320} placeholder="Assign owner" value={owner} onChange={event=>setOwner(event.target.value)}/><button className="btn btn-light" disabled={!owner.trim()} onClick={()=>void onAction('assign',{owner})}>Assign</button></div>
-  <div className="finding-action-field"><input maxLength={1000} placeholder="Reason to dismiss" value={reason} onChange={event=>setReason(event.target.value)}/><button className="btn btn-light" disabled={!reason.trim()} onClick={()=>void onAction('dismiss',{reason})}>Dismiss</button></div>
+  <div className="finding-action-field"><select aria-label="Dismissal feedback category" required value={feedbackCategory} onChange={event=>setFeedbackCategory(event.target.value)}><option value="">Choose dismissal category</option><option value="false_positive">False positive</option><option value="stale_evidence">Stale evidence</option><option value="duplicate">Duplicate finding</option><option value="expected_behavior">Expected behavior</option><option value="evidence_quality">Evidence quality / extraction issue</option><option value="other">Other</option></select><input aria-label="Reason to dismiss" maxLength={1000} placeholder="Reason to dismiss" value={reason} onChange={event=>setReason(event.target.value)}/><button className="btn btn-light" disabled={!reason.trim()||!feedbackCategory} onClick={()=>void onAction('dismiss',{reason,feedback_category:feedbackCategory})}>Dismiss</button></div>
  </div>;
 }
