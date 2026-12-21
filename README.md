@@ -20,7 +20,7 @@ On first visit, DriftWatch opens an isolated Northstar sample workspace automati
 
 - Tenant-scoped registration and login, secure session cookies, CSRF checks and server-side logout revocation.
 - Create teams and initiatives, update initiative ownership/status, and upload attributed TXT/Markdown evidence.
-- Import a small batch of public Apache Jira issues as an authenticated admin; imports are read-only and preserve a link to each issue.
+- Load five public Apache Kafka issues in the no-login Northstar demo, or import a small batch from a public Apache Jira project as an authenticated admin; both paths are read-only and preserve issue links.
 - Track initiative-to-initiative dependencies and manage their owner, due date and delivery status.
 - Record decisions linked to initiatives or evidence; conflicting accepted decisions are flagged on a scan.
 - Run deterministic heuristic checks for cross-team overlap, capability reuse, commitment drift, architecture divergence, dependency risk, decision conflicts and selected security-approval gaps.

@@ -51,6 +51,10 @@ try {
   await page.getByRole('button', { name: 'Evidence library' }).click();
   await page.locator('.source-record').first().waitFor({ state: 'visible', timeout: 30_000 });
   await capture('evidence-library');
+  await page.getByRole('button', { name: 'Load public Jira demo' }).click();
+  await page.getByText(/Public Apache Jira demo:/).waitFor({ state: 'visible', timeout: 30_000 });
+  await page.locator('.source-record').filter({ hasText: 'KAFKA-' }).first().waitFor({ state: 'visible', timeout: 30_000 });
+  await capture('jira-demo');
 
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
   await page.locator('.notification-panel .notification-record').first().waitFor({ state: 'visible' });

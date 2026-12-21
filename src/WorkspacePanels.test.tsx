@@ -75,4 +75,33 @@ describe('EvidenceLibraryPanel public Jira import', () => {
     expect(screen.queryByLabelText('Public Apache Jira project key')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Import 5 public Jira issues' })).not.toBeInTheDocument();
   });
+
+  it('lets Northstar demo visitors load the fixed public Jira sample', async () => {
+    let imported = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === '/api/evidence') return jsonResponse(imported ? [jiraEvidence] : []);
+      if (path === '/api/teams' || path === '/api/initiatives') return jsonResponse([]);
+      if (path === '/api/demo/jira/load') {
+        imported = true;
+        return jsonResponse({
+          project_key: 'KAFKA', fetched: 1, created: 1, updated: 0, unchanged: 0, write_back: false,
+        });
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    document.cookie = 'dw_csrf=test-csrf; path=/';
+    const onUpload = vi.fn(async () => {});
+
+    render(<EvidenceLibraryPanel onUpload={onUpload} isAdmin={false} isDemo />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Load public Jira demo' }));
+
+    expect(await screen.findByText(jiraEvidence.title)).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: jiraEvidence.source_url })).toHaveAttribute('href', jiraEvidence.source_url);
+    expect(screen.getByRole('status')).toHaveTextContent('Public Apache Jira demo: 1 added');
+    expect(screen.queryByLabelText('Public Apache Jira project key')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/demo/jira/load')).toBe(true);
+    expect(onUpload).toHaveBeenCalledOnce();
+  });
 });

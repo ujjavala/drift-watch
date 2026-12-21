@@ -99,7 +99,7 @@ export function TeamsInitiativesPanel({ onChange }: { onChange: () => Promise<vo
   </div>;
 }
 
-export function EvidenceLibraryPanel({ onUpload, isAdmin }: { onUpload: () => Promise<void>; isAdmin: boolean }) {
+export function EvidenceLibraryPanel({ onUpload, isAdmin, isDemo = false }: { onUpload: () => Promise<void>; isAdmin: boolean; isDemo?: boolean }) {
   const [items, setItems] = useState<Evidence[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [initiatives, setInitiatives] = useState<Initiative[]>([]);
@@ -142,6 +142,15 @@ export function EvidenceLibraryPanel({ onUpload, isAdmin }: { onUpload: () => Pr
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Jira import failed'); }
     finally { setBusy(false); }
   };
+  const loadJiraDemo = async () => {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await request<JiraSyncResult>('/api/demo/jira/load', { method: 'POST' });
+      await refresh(); await onUpload();
+      setNotice(`Public Apache Jira demo: ${result.created} added, ${result.updated} updated, ${result.unchanged} unchanged. Jira was not modified.`);
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Jira demo could not be loaded'); }
+    finally { setBusy(false); }
+  };
   return <section className="panel evidence-library">
     <div className="panel-head"><div><div className="section-title">Source evidence <span className="count-pill">{items.length}</span></div><p>Uploaded files and public Jira issue summaries indexed by DriftWatch</p></div></div>
     <div className="evidence-upload-fields"><select aria-label="Evidence team" value={team} onChange={(event) => setTeam(event.target.value)}><option>Unassigned</option>{teams.map((item) => <option key={item.id}>{item.name}</option>)}</select>
@@ -151,8 +160,9 @@ export function EvidenceLibraryPanel({ onUpload, isAdmin }: { onUpload: () => Pr
       <label className="btn btn-primary upload-button"><Upload size={15} />{busy ? 'Uploading…' : 'Upload TXT / Markdown'}<input type="file" accept=".txt,.md,.markdown" disabled={busy} onChange={upload} /></label>
       {isAdmin && <><input aria-label="Public Apache Jira project key" maxLength={15} value={jiraProjectKey} onChange={(event) => setJiraProjectKey(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15))} />
         <button className="btn btn-light" disabled={busy || !/^[A-Z][A-Z0-9]{1,14}$/.test(jiraProjectKey)} onClick={() => void importJira()}><Download size={15} />{busy ? 'Importing…' : 'Import 5 public Jira issues'}</button></>}
+      {isDemo && <button className="btn btn-light" disabled={busy} onClick={() => void loadJiraDemo()}><Download size={15} />{busy ? 'Loading…' : 'Load public Jira demo'}</button>}
     </div>
-    {isAdmin && <small className="source-meta">Read-only Apache Jira sample. Imports issue keys, summaries, statuses and timestamps; no credentials or write-back.</small>}
+    {(isAdmin || isDemo) && <small className="source-meta">Public Apache Jira sample. Imports up to five issue keys, summaries, statuses and timestamps; no credentials or write-back.</small>}
     {notice && <div className="workspace-notice" role="status">{notice}</div>}
     {error && <div className="workspace-notice" role="alert">{error}</div>}
     {items.map((item) => <article className="source-record" key={item.id}><div className="source-heading"><span className="qa-icon"><FileText size={16} /></span><div><b>{item.title}</b><small>{item.team} · {item.kind} · {new Date(item.created_at).toLocaleString()}</small></div></div>{item.author && <div className="source-meta">Author: {item.author}</div>}{item.source_url && <div className="source-meta">Reference: <a href={item.source_url} target="_blank" rel="noreferrer">{item.source_url}</a></div>}<p>{item.content}</p></article>)}

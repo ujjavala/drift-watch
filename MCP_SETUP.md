@@ -12,7 +12,7 @@ Tools:
 
 Monitoring cycles use deterministic rules; no external AI is called. The optional scheduler is managed by DriftWatch's backend worker, not by MCP. Only an authenticated workspace administrator can enable the schedule or manage stakeholder routes in the app. Routing creates in-app records only; it does not deliver email, chat, or webhook notifications. Stakeholder destinations are configured labels/contact strings, not necessarily registered DriftWatch users.
 
-An admin can import a small batch of public Apache Jira issues through the DriftWatch Evidence Library. Because the MCP server uses the same database, `search_evidence` can find those saved summaries and return their Jira links. MCP does not import Jira; private Jira, other providers and automatic source sync are not implemented.
+An admin can import a small batch of public Apache Jira issues through the DriftWatch Evidence Library, or a Northstar demo visitor can load the fixed five-issue Kafka sample. Because the MCP server uses the same database, `search_evidence` can find those saved summaries and return their Jira links. MCP does not import Jira; private Jira, other providers and automatic source sync are not implemented.
 
 ## Validation
 

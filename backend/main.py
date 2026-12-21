@@ -20,7 +20,7 @@ from pwdlib import PasswordHash
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, String, Text, UniqueConstraint, create_engine, inspect, select, text, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
-from jira_connector import (PUBLIC_JIRA_BROWSE_URL, PublicJiraError,
+from jira_connector import (PUBLIC_JIRA_BROWSE_URL, JiraIssue, PublicJiraError,
                             fetch_public_jira_issues)
 
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
@@ -1359,20 +1359,26 @@ def sync_public_jira(payload: PublicJiraSyncRequest, user: Annotated[User, Depen
     except PublicJiraError as error:
         raise HTTPException(502, "The public Jira project could not be read") from error
 
+    return _store_public_jira_issues(user.organization_id, payload.project_key, issues)
+
+
+def _store_public_jira_issues(organization_id: str, project_key: str,
+                              issues: list[JiraIssue], *, is_demo: bool = False) -> dict[str, Any]:
     created = updated = unchanged = 0
     with Session() as db:
         for issue in issues:
             source_url = f"{PUBLIC_JIRA_BROWSE_URL}/{issue.key}"
             title = f"{issue.key}: {issue.summary}"[:240]
-            content = (f"Public Apache Jira project: {payload.project_key}\n"
+            content = (f"Public Apache Jira project: {project_key}\n"
                        f"Issue: {issue.key}\nSummary: {issue.summary}\n"
                        f"Status: {issue.status}\nCreated: {issue.created}\nUpdated: {issue.updated}")
             content_hash = hashlib.sha256(content.encode()).hexdigest()
             existing = db.scalar(select(Evidence).where(
-                Evidence.organization_id == user.organization_id,
+                Evidence.organization_id == organization_id,
                 Evidence.kind == "jira",
                 Evidence.source_url == source_url))
             if existing:
+                existing.is_demo = is_demo or existing.is_demo
                 if existing.content_hash == content_hash:
                     unchanged += 1
                     continue
@@ -1382,20 +1388,34 @@ def sync_public_jira(payload: PublicJiraSyncRequest, user: Annotated[User, Depen
                 updated += 1
                 continue
             db.add(Evidence(
-                organization_id=user.organization_id,
+                organization_id=organization_id,
                 title=title,
                 kind="jira",
                 team="Unassigned",
                 source_url=source_url,
                 content_hash=content_hash,
                 content=content,
+                is_demo=is_demo,
             ))
             created += 1
         db.commit()
 
-    return {"project_key": payload.project_key, "fetched": len(issues),
+    return {"project_key": project_key, "fetched": len(issues),
             "created": created, "updated": updated, "unchanged": unchanged,
             "write_back": False}
+
+
+@app.post("/api/demo/jira/load")
+def load_public_jira_demo(user: Annotated[User, Depends(current_user)]):
+    if ENVIRONMENT == "production":
+        raise HTTPException(404, "The public Jira sample is available in local development only")
+    if user.role != "demo":
+        raise HTTPException(403, "The public Jira sample is available only in the demo workspace")
+    try:
+        issues = fetch_public_jira_issues("KAFKA", 5)
+    except PublicJiraError as error:
+        raise HTTPException(502, "The public Jira project could not be read") from error
+    return _store_public_jira_issues(user.organization_id, "KAFKA", issues, is_demo=True)
 
 
 @app.get("/api/audit")

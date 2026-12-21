@@ -7,10 +7,10 @@ DriftWatch now includes an OpenClaw-ready local stdio MCP server, organization-s
 - The backend can run a monitoring cycle for one organization, persist run history, and route active findings to configured stakeholders as in-app assignments.
 - An optional worker polls enabled schedules. In Docker Compose it runs as the `monitor` service; local deployments can run `backend/monitor_worker.py` beside the API.
 - OpenClaw can call `run_monitoring_cycle`, `get_monitoring_status`, and `list_routed_assignments` through the DriftWatch MCP server.
-- After a workspace admin imports a small batch of public Apache Jira issues in the Evidence Library, OpenClaw can find them with `search_evidence` and see each original issue link.
+- After a workspace admin imports public Apache Jira issues—or a visitor loads the Kafka sample in the Northstar demo—OpenClaw can find them with `search_evidence` and see each original issue link.
 - Two OpenClaw AgentSkills are included under `skills/`: `driftwatch-monitor` and `driftwatch-routing`.
 
-Jira importing is done through the authenticated DriftWatch web app, not an MCP tool. It reads only a bounded sample from public Apache Jira; it does not connect to private Jira or run an automatic sync. Routing does not send email, chat messages, webhooks, or other external notifications. A recipient is a configured stakeholder label/contact, not proof of a registered DriftWatch account or message delivery. The scanner uses deterministic rules over stored evidence; findings need human review.
+Jira importing is done through the DriftWatch web app, not an MCP tool. The admin path is authenticated; the demo path is fixed to five public Kafka issues and works only in the non-production sample workspace. Neither connects to private Jira or runs an automatic sync. Routing does not send email, chat messages, webhooks, or other external notifications. A recipient is a configured stakeholder label/contact, not proof of a registered DriftWatch account or message delivery. The scanner uses deterministic rules over stored evidence; findings need human review.
 
 ## Connect OpenClaw
 

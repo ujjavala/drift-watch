@@ -339,3 +339,52 @@ def test_public_jira_sync_rejects_demo_users_and_invalid_project_keys():
         "project_key": "KAFKA OR project = HADOOP", "max_results": 5,
     }, headers={"X-CSRF-Token": admin.cookies["dw_csrf"]})
     assert invalid.status_code == 422
+
+
+def test_public_jira_demo_is_fixed_demo_scoped_and_resettable(monkeypatch):
+    calls = []
+    issues = [JiraIssue(
+        key="KAFKA-21884", summary="Consumer cannot resolve an assigned topic ID",
+        status="Open", created="2026-12-21T11:11:52.000+0000",
+        updated="2026-12-21T12:28:33.000+0000",
+    )]
+
+    def fake_fetch(project_key, max_results):
+        calls.append((project_key, max_results))
+        return issues[:max_results]
+
+    monkeypatch.setattr(main, "fetch_public_jira_issues", fake_fetch)
+    visitor = TestClient(app)
+    assert visitor.post("/api/demo/start").status_code == 200
+    headers = {"X-CSRF-Token": visitor.cookies["dw_csrf"]}
+
+    first = visitor.post("/api/demo/jira/load", headers=headers)
+    assert first.status_code == 200
+    assert first.json()["created"] == 1
+    assert first.json()["write_back"] is False
+    assert calls == [("KAFKA", 5)]
+    imported = [item for item in visitor.get("/api/evidence").json() if item["kind"] == "jira"]
+    assert len(imported) == 1
+    assert imported[0]["source_url"].endswith("/KAFKA-21884")
+
+    repeated = visitor.post("/api/demo/jira/load", headers=headers)
+    assert repeated.status_code == 200
+    assert repeated.json()["unchanged"] == 1
+    assert len([item for item in visitor.get("/api/evidence").json() if item["kind"] == "jira"]) == 1
+
+    admin = TestClient(app)
+    assert admin.post("/api/auth/register", json={
+        "organization": "Jira Demo Access Org", "email": "jira-demo-access@example.com",
+        "password": "CorrectHorseBattery9!",
+    }).status_code == 201
+    denied = admin.post("/api/demo/jira/load", headers={"X-CSRF-Token": admin.cookies["dw_csrf"]})
+    assert denied.status_code == 403
+    assert calls == [("KAFKA", 5), ("KAFKA", 5)]
+
+    assert visitor.post("/api/demo/reset", headers=headers).status_code == 200
+    assert not [item for item in visitor.get("/api/evidence").json() if item["kind"] == "jira"]
+
+    monkeypatch.setattr(main, "ENVIRONMENT", "production")
+    unavailable = visitor.post("/api/demo/jira/load", headers=headers)
+    assert unavailable.status_code == 404
+    assert calls == [("KAFKA", 5), ("KAFKA", 5)]
