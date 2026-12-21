@@ -1,0 +1,36 @@
+# DriftWatch
+
+**Detect the drift before it becomes a blocker.** DriftWatch is an evidence-backed organisational intelligence application for teams and initiatives.
+
+## Run locally
+
+Requirements: Python 3.13 (3.10+ may work but is not the validated runtime), Node.js 20+.
+
+1. Backend: from `backend/`, create/activate a virtual environment, install `requirements.txt`, then run `uvicorn main:app --reload`.
+2. Frontend: from the repository root, run `npm install` and `npm run dev` in another terminal.
+3. Open http://localhost:5173. API docs: http://localhost:8000/docs.
+
+Or use Docker Compose with a local `.env` based on `.env.example`, replacing all placeholder secrets before use; then run `docker compose up --build` and open http://localhost:3000. Compose uses persistent PostgreSQL storage. Do not expose this local setup publicly.
+
+## Open the app without signing in
+
+On first visit, DriftWatch opens an isolated Northstar sample workspace automatically—no login or registration is required. The dashboard's quick tour points to findings, dependencies and evidence upload. The sample is ready to explore and its findings are already generated. To keep your own workspace, choose **Create one** from the welcome screen instead. Demo records use the same workflows as customer-entered data; resetting the sample removes only demo-owned records.
+
+## Working workflows
+
+- Tenant-scoped registration and login, secure session cookies, CSRF checks and server-side logout revocation.
+- Create teams and initiatives, update initiative ownership/status, and upload attributed TXT/Markdown evidence.
+- Track initiative-to-initiative dependencies and manage their owner, due date and delivery status.
+- Record decisions linked to initiatives or evidence; conflicting accepted decisions are flagged on a scan.
+- Run deterministic heuristic checks for cross-team overlap, capability reuse, commitment drift, architecture divergence, dependency risk, decision conflicts and selected security-approval gaps.
+- Review linked evidence, acknowledge/investigate/resolve/dismiss or assign findings, and inspect the workspace audit log.
+- Review in-app notifications and acknowledge or dismiss them with a reason.
+- Query tenant-scoped findings, evidence and scan data through the local MCP server.
+
+The scanner is heuristic, not an AI model or a fully inferred organisational knowledge graph. Dependency links are entered by users; findings require human review. External source connectors, PDF/DOCX extraction, audio/image analysis, email/push notification delivery and background processing are not implemented. See [INTEGRATIONS.md](INTEGRATIONS.md) for integration status.
+
+## Readiness
+
+This is an actively developed product foundation, **not yet production-ready**. See [SECURITY.md](SECURITY.md) for specific release blockers, [DATABASE.md](DATABASE.md) for migration limitations, and [TESTING.md](TESTING.md) for current validation coverage. Do not load sensitive or production data until security, migration, operational and recovery controls have been independently reviewed.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md), [DEMO_GUIDE.md](DEMO_GUIDE.md), [API.md](API.md), [MCP_SETUP.md](MCP_SETUP.md), and [TESTING.md](TESTING.md).
