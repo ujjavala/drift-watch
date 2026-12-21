@@ -49,35 +49,35 @@ These screenshots were captured from the running app with fictional Northstar da
 
 **Overview and quick tour**
 
-![DriftWatch overview showing the sample workspace quick tour, findings, organisational pulse and workflow shortcuts](blog-media/overview.png)
+![DriftWatch overview showing the sample workspace quick tour, findings, organisational pulse and workflow shortcuts](https://raw.githubusercontent.com/ujjavala/drift-watch/main/blog-media/overview.png)
 
 **Evidence-backed finding details**
 
-![Finding detail drawer with confidence, affected teams, related initiatives, recommended next steps and linked source evidence](blog-media/finding-detail.png)
+![Finding detail drawer with confidence, affected teams, related initiatives, recommended next steps and linked source evidence](https://raw.githubusercontent.com/ujjavala/drift-watch/main/blog-media/finding-detail.png)
 
 **Teams and initiatives**
 
-![Teams and initiatives management screen showing the sample organisation, initiative owners, team links and statuses](blog-media/teams-initiatives.png)
+![Teams and initiatives management screen showing the sample organisation, initiative owners, team links and statuses](https://raw.githubusercontent.com/ujjavala/drift-watch/main/blog-media/teams-initiatives.png)
 
 **Evidence library**
 
-![Evidence library showing uploaded sample documents and their source content](blog-media/evidence-library.png)
+![Evidence library showing uploaded sample documents and their source content](https://raw.githubusercontent.com/ujjavala/drift-watch/main/blog-media/evidence-library.png)
 
 **Recorded dependencies**
 
-![Dependency register showing the at-risk Customer Hub dependency on Messaging Foundation](blog-media/dependencies.png)
+![Dependency register showing the at-risk Customer Hub dependency on Messaging Foundation](https://raw.githubusercontent.com/ujjavala/drift-watch/main/blog-media/dependencies.png)
 
 **Decision register**
 
-![Decision register showing two accepted Customer Vault authentication decisions with different recorded approaches](blog-media/decisions.png)
+![Decision register showing two accepted Customer Vault authentication decisions with different recorded approaches](https://raw.githubusercontent.com/ujjavala/drift-watch/main/blog-media/decisions.png)
 
 **In-app notifications**
 
-![In-app notifications for the sample findings, including an acknowledged item and available acknowledge or dismiss actions](blog-media/notifications.png)
+![In-app notifications for the sample findings, including an acknowledged item and available acknowledge or dismiss actions](https://raw.githubusercontent.com/ujjavala/drift-watch/main/blog-media/notifications.png)
 
 **Auditable finding actions**
 
-![Audit log showing the finding acknowledgment recorded for the sample workspace](blog-media/audit-log.png)
+![Audit log showing the finding acknowledgment recorded for the sample workspace](https://raw.githubusercontent.com/ujjavala/drift-watch/main/blog-media/audit-log.png)
 
 Dependencies are explicitly recorded by users; DriftWatch does not infer a complete dependency graph from external planning tools. Scanner output is heuristic and should be reviewed against its evidence.
 
@@ -85,7 +85,7 @@ Dependencies are explicitly recorded by users; DriftWatch does not infer a compl
 
 The frontend is React, TypeScript and Vite. The API is FastAPI with SQLAlchemy. Local development defaults to SQLite; the Compose configuration uses PostgreSQL. The backend stores organisations, users, sessions, teams, initiatives, evidence, dependencies, decisions, findings, audit events and in-app notifications.
 
-The API uses Argon2 password hashing, signed session cookies, CSRF checks on mutating requests, organization-scoped data access and server-side session revocation at logout. These are useful foundations, not a claim of production readiness; outstanding security and operational work is documented in [SECURITY.md](SECURITY.md).
+The API uses Argon2 password hashing, signed session cookies, CSRF checks on mutating requests, organization-scoped data access and server-side session revocation at logout. These are useful foundations, not a claim of production readiness; outstanding security and operational work is documented in [SECURITY.md](https://github.com/ujjavala/drift-watch/blob/main/SECURITY.md).
 
 The scanner is not a complete knowledge graph, inferred dependency engine or AI reasoning system. Dependency records are entered by users; deterministic rules operate over the evidence and decisions currently stored in the application. External connectors, background ingestion, PDF/DOCX extraction, audio/image analysis and email or push delivery are not implemented.
 
