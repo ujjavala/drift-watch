@@ -4,7 +4,7 @@
 
 ## Run locally
 
-Requirements: Python 3.13 (3.10+ may work but is not the validated runtime), Node.js 20+.
+Requirements: Python 3.13 (3.10+ may work but is not the validated runtime), Node.js 20+ to run the app. Running the current Vitest suite requires Node.js 22.19+ because of its jsdom/Undici dependency.
 
 1. Backend: from `backend/`, create/activate a virtual environment, install `requirements.txt`, then run `uvicorn main:app --reload`.
 2. Frontend: from the repository root, run `npm install` and `npm run dev` in another terminal.
@@ -20,17 +20,20 @@ On first visit, DriftWatch opens an isolated Northstar sample workspace automati
 
 - Tenant-scoped registration and login, secure session cookies, CSRF checks and server-side logout revocation.
 - Create teams and initiatives, update initiative ownership/status, and upload attributed TXT/Markdown evidence.
+- Import a small batch of public Apache Jira issues as an authenticated admin; imports are read-only and preserve a link to each issue.
 - Track initiative-to-initiative dependencies and manage their owner, due date and delivery status.
 - Record decisions linked to initiatives or evidence; conflicting accepted decisions are flagged on a scan.
 - Run deterministic heuristic checks for cross-team overlap, capability reuse, commitment drift, architecture divergence, dependency risk, decision conflicts and selected security-approval gaps.
 - Review linked evidence, acknowledge/investigate/resolve/dismiss or assign findings, and inspect the workspace audit log.
 - Review in-app notifications and acknowledge or dismiss them with a reason.
-- Query tenant-scoped findings, evidence and scan data through the local MCP server.
+- Query tenant-scoped findings, evidence and scan data through the local MCP server; evidence search includes source links for OpenClaw.
+- Configure an admin-controlled monitoring schedule, inspect run history, and manually run a monitoring cycle.
+- Configure exact-team stakeholder routes and create auditable in-app assignments during monitoring; no external messages are sent.
 
-The scanner is heuristic, not an AI model or a fully inferred organisational knowledge graph. Dependency links are entered by users; findings require human review. External source connectors, PDF/DOCX extraction, audio/image analysis, email/push notification delivery and background processing are not implemented. See [INTEGRATIONS.md](INTEGRATIONS.md) for integration status.
+The scanner is heuristic, not an AI model or a fully inferred organisational knowledge graph. Dependency links are entered by users; findings require human review. The only external source currently imported is a small, manual, read-only sample from public Apache Jira; private Jira, Slack, Teams, GitHub and other provider connectors, PDF/DOCX extraction, audio/image analysis, email/push delivery and background source ingestion are not implemented. Scheduled monitoring is available through the optional backend worker. OpenClaw AgentSkills and setup instructions are in [OPENCLAW_SETUP.md](OPENCLAW_SETUP.md). See [INTEGRATIONS.md](INTEGRATIONS.md) for integration status.
 
 ## Readiness
 
 This is an actively developed product foundation, **not yet production-ready**. See [SECURITY.md](SECURITY.md) for specific release blockers, [DATABASE.md](DATABASE.md) for migration limitations, and [TESTING.md](TESTING.md) for current validation coverage. Do not load sensitive or production data until security, migration, operational and recovery controls have been independently reviewed.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md), [DEMO_GUIDE.md](DEMO_GUIDE.md), [API.md](API.md), [MCP_SETUP.md](MCP_SETUP.md), and [TESTING.md](TESTING.md).
+See [ARCHITECTURE.md](ARCHITECTURE.md), [DEMO_GUIDE.md](DEMO_GUIDE.md), [API.md](API.md), [MCP_SETUP.md](MCP_SETUP.md), [OPENCLAW_SETUP.md](OPENCLAW_SETUP.md), and [TESTING.md](TESTING.md).

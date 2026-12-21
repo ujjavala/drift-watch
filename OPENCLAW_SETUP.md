@@ -1,3 +1,55 @@
-# OpenClaw
+# OpenClaw integration
 
-No OpenClaw runtime adapter or autonomous scheduled workflow is implemented. OpenClaw is not required to run the web app. A future adapter should call the REST/MCP interfaces, request human confirmation for consequential actions, and record execution/audit outcomes; do not treat the current demo scan as autonomous orchestration.
+DriftWatch now includes an OpenClaw-ready local stdio MCP server, organization-scoped monitoring tools, two repository skills, and an admin-controlled scheduled-monitoring worker. OpenClaw is optional: the web app and scheduler work without it.
+
+## What is delivered
+
+- The backend can run a monitoring cycle for one organization, persist run history, and route active findings to configured stakeholders as in-app assignments.
+- An optional worker polls enabled schedules. In Docker Compose it runs as the `monitor` service; local deployments can run `backend/monitor_worker.py` beside the API.
+- OpenClaw can call `run_monitoring_cycle`, `get_monitoring_status`, and `list_routed_assignments` through the DriftWatch MCP server.
+- After a workspace admin imports a small batch of public Apache Jira issues in the Evidence Library, OpenClaw can find them with `search_evidence` and see each original issue link.
+- Two OpenClaw AgentSkills are included under `skills/`: `driftwatch-monitor` and `driftwatch-routing`.
+
+Jira importing is done through the authenticated DriftWatch web app, not an MCP tool. It reads only a bounded sample from public Apache Jira; it does not connect to private Jira or run an automatic sync. Routing does not send email, chat messages, webhooks, or other external notifications. A recipient is a configured stakeholder label/contact, not proof of a registered DriftWatch account or message delivery. The scanner uses deterministic rules over stored evidence; findings need human review.
+
+## Connect OpenClaw
+
+Run the MCP server on the OpenClaw Gateway host. The server and REST API must point at the same database, and `DRIFTWATCH_MCP_ORGANIZATION_ID` must be the exact organization authorized for this local process. For SQLite, from the repository root:
+
+```sh
+openclaw mcp add driftwatch \
+	--command "$PWD/backend/.venv/bin/python" \
+	--arg mcp_server.py \
+	--cwd "$PWD/backend" \
+	--env "DRIFTWATCH_DB=$PWD/backend/data/driftwatch-local.db" \
+	--env "DRIFTWATCH_MCP_ORGANIZATION_ID=<authorized-organization-id>"
+openclaw mcp doctor driftwatch --probe
+openclaw mcp probe driftwatch
+```
+
+Replace the sample database path with the same path used by the API, and replace the organization placeholder with the intended tenant ID. If the Gateway is already running, use the Control UI's Settings → MCP form, or save the server without probing and run the live probe afterward. OpenClaw's MCP settings are managed by its Gateway; do not copy credentials into this repository.
+
+For a local SQLite database, you can list organization IDs with `sqlite3 backend/data/driftwatch-local.db 'SELECT id, name FROM organizations;'`; select only the organization you are authorized to access. Use the same database file for the API, MCP server and scheduler.
+
+For PostgreSQL, pass the same `DATABASE_URL` used by the API to the MCP process instead of `DRIFTWATCH_DB`. The database credentials and organization ID must remain local, and the MCP process must only be available to a trusted OpenClaw Gateway. This stdio server has no client authentication; do not expose it to untrusted users or agents.
+
+In local development, start the scheduled worker from `backend/` with the same database environment as the API by running `.venv/bin/python monitor_worker.py`. In Compose, the `monitor` service runs this worker for you. The worker polls every 30 seconds by default (minimum five seconds); individual organization schedules are still disabled until an admin enables them in DriftWatch's Monitoring page.
+
+## Skills and actual verification
+
+When the repository is the OpenClaw workspace, its `skills/` directory is a workspace skill root. Start a new session or refresh skills after changing them, verify discovery with `openclaw skills list`, then invoke `/driftwatch-monitor` or `/driftwatch-routing` and confirm the agent uses the corresponding DriftWatch MCP tools. Limit tool access to trusted sessions.
+
+### Local smoke-test results
+
+Application and MCP checks used a disposable SQLite database and synthetic organization, not customer data.
+
+- **MCP tools:** A Python MCP client initialized the stdio server, listed and called all seven tools, and passed search, evidence, status, scan, monitoring-cycle, and assignment assertions. The cycle completed with six findings and five routed assignments.
+- **Public Jira evidence:** The isolated Docker/PostgreSQL app imported three live Apache Kafka issues without credentials. A search through the shared MCP evidence implementation returned an imported issue and its public Jira URL.
+- **OpenClaw CLI:** `openclaw mcp doctor driftwatch --probe` reported `driftwatch: ok`; `openclaw mcp probe driftwatch --json` found seven tools with no diagnostics. `openclaw skills list` found both repository skills eligible, model-visible, and user-invocable.
+- **OpenClaw Gateway:** An isolated OpenClaw 2026.12.17 Gateway started on loopback and its authenticated RPC health check passed. A Gateway-hosted agent turn was attempted but could not call a tool because the isolated profile had no model configured. Gateway-hosted DriftWatch tool invocation remains unverified.
+- **Claude Code:** `claude mcp list` reported the DriftWatch server connected. An agent turn was attempted but stopped before inference because the account reported insufficient credits.
+- **Copilot CLI:** A real read-only agent turn invoked `driftwatch-get_monitoring_status` and returned `enabled: false`, `interval_minutes: 60`.
+
+These are local smoke tests, not production-readiness or external notification tests.
+
+See [MCP_SETUP.md](MCP_SETUP.md) for the local server boundary and tool inventory, and [README.md](README.md) for the product workflows.

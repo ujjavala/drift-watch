@@ -25,6 +25,21 @@ services:
       db:
         condition: service_healthy
     restart: unless-stopped
+  monitor:
+    build: ./backend
+    command: ["python", "monitor_worker.py"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://driftwatch:local-only-change-me@db:5432/driftwatch}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DRIFTWATCH_SKIP_INIT: "1"
+      DRIFTWATCH_SCHEDULER_POLL_SECONDS: ${DRIFTWATCH_SCHEDULER_POLL_SECONDS:-30}
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    restart: unless-stopped
   web:
     build: .
     ports: ["3000:80"]

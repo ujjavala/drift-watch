@@ -1,12 +1,16 @@
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from jira_connector import JiraIssue
 
 _test_storage = tempfile.TemporaryDirectory(prefix="driftwatch-tests-")
 os.environ["DRIFTWATCH_DB"] = str(Path(_test_storage.name) / "test.db")
-from main import app
+import main
+from main import app, run_due_monitoring_schedules
 
 client = TestClient(app)
 
@@ -177,3 +181,161 @@ def test_demo_start_creates_ready_workspace_without_credentials():
     assert visitor.get("/api/summary").json()["open_findings"] > 0
     assert visitor.get("/api/dependencies").json()
     assert visitor.get("/api/decisions").json()
+
+
+def test_scheduled_monitoring_and_team_stakeholder_routing():
+    monitor = TestClient(app)
+    registration = monitor.post("/api/auth/register", json={
+        "organization": "Monitoring Test Org", "email": "monitoring@example.com",
+        "password": "CorrectHorseBattery9!",
+    })
+    assert registration.status_code == 201
+    headers = {"X-CSRF-Token": monitor.cookies["dw_csrf"]}
+    assert monitor.post("/api/demo/load", headers=headers).status_code == 200
+
+    route = monitor.post("/api/monitoring/routes", json={
+        "team_name": "Customer Experience", "recipient": "Customer Experience Lead",
+    }, headers=headers)
+    assert route.status_code == 201
+    duplicate = monitor.post("/api/monitoring/routes", json={
+        "team_name": "customer experience", "recipient": "customer experience lead",
+    }, headers=headers)
+    assert duplicate.status_code == 409
+
+    schedule = monitor.put("/api/monitoring/schedule", json={
+        "enabled": True, "interval_minutes": 15,
+    }, headers=headers)
+    assert schedule.status_code == 200
+    assert schedule.json()["enabled"] is True
+    assert schedule.json()["next_run_at"]
+
+    manual = monitor.post("/api/monitoring/run", headers=headers)
+    assert manual.status_code == 200
+    assert manual.json()["status"] == "completed"
+    assert manual.json()["routed_count"] > 0
+    assert any(item["recipient"] == "Customer Experience Lead"
+               for item in monitor.get("/api/routed-notifications").json())
+    assert any(item["action"].startswith("auto_routed:")
+               for item in monitor.get("/api/audit").json())
+
+    scheduled = run_due_monitoring_schedules(datetime.now(timezone.utc) + timedelta(days=30))
+    assert any(item["trigger"] == "scheduled" and item["status"] == "completed" for item in scheduled)
+    assert any(item["trigger"] == "scheduled" for item in monitor.get("/api/monitoring/runs").json())
+
+    demo = TestClient(app)
+    assert demo.post("/api/demo/start").status_code == 200
+    assert demo.put("/api/monitoring/schedule", json={"enabled": True, "interval_minutes": 15},
+                    headers={"X-CSRF-Token": demo.cookies["dw_csrf"]}).status_code == 403
+
+    paused = monitor.put("/api/monitoring/schedule", json={
+        "enabled": False, "interval_minutes": 15,
+    }, headers=headers)
+    assert paused.status_code == 200
+    assert paused.json()["next_run_at"] is None
+
+
+def test_public_jira_sync_is_admin_scoped_and_idempotent(monkeypatch):
+    issues = [JiraIssue(
+        key="KAFKA-21884", summary="Consumer cannot resolve an assigned topic ID",
+        status="Open", created="2026-12-21T11:11:52.000+0000",
+        updated="2026-12-21T12:28:33.000+0000",
+    )]
+
+    def fake_fetch(project_key, max_results):
+        assert project_key == "KAFKA"
+        assert max_results == 5
+        return issues[:max_results]
+
+    monkeypatch.setattr(main, "fetch_public_jira_issues", fake_fetch)
+    workspace = TestClient(app)
+    registration = workspace.post("/api/auth/register", json={
+        "organization": "Jira Import Org", "email": "jira-import@example.com",
+        "password": "CorrectHorseBattery9!",
+    })
+    assert registration.status_code == 201
+    headers = {"X-CSRF-Token": workspace.cookies["dw_csrf"]}
+
+    first = workspace.post("/api/integrations/jira/sync", json={
+        "project_key": "KAFKA", "max_results": 5,
+    }, headers=headers)
+    assert first.status_code == 200
+    assert first.json()["created"] == 1
+    assert first.json()["write_back"] is False
+    imported = [item for item in workspace.get("/api/evidence").json() if item["kind"] == "jira"]
+    assert len(imported) == 1
+    assert imported[0]["source_url"].endswith("/KAFKA-21884")
+    assert "Status: Open" in imported[0]["content"]
+
+    repeated = workspace.post("/api/integrations/jira/sync", json={
+        "project_key": "KAFKA", "max_results": 5,
+    }, headers=headers)
+    assert repeated.status_code == 200
+    assert repeated.json()["created"] == 0
+    assert repeated.json()["unchanged"] == 1
+
+    issues[0] = JiraIssue(
+        key="KAFKA-21884", summary="Consumer cannot resolve a topic ID",
+        status="In Progress", created="2026-12-21T11:11:52.000+0000",
+        updated="2026-12-22T09:00:00.000+0000",
+    )
+    refreshed = workspace.post("/api/integrations/jira/sync", json={
+        "project_key": "KAFKA", "max_results": 5,
+    }, headers=headers)
+    assert refreshed.status_code == 200
+    assert refreshed.json()["updated"] == 1
+    assert len([item for item in workspace.get("/api/evidence").json() if item["kind"] == "jira"]) == 1
+
+    with main.Session() as db:
+        first_organization_id = db.scalar(select(main.User).where(
+            main.User.email == "jira-import@example.com")).organization_id
+    other_workspace = TestClient(app)
+    assert other_workspace.post("/api/auth/register", json={
+        "organization": "Other Jira Import Org", "email": "jira-other@example.com",
+        "password": "CorrectHorseBattery9!",
+    }).status_code == 201
+    issues[:] = [JiraIssue(
+        key="KAFKA-21883", summary="A separate issue in another tenant",
+        status="Open", created="2026-12-20T11:11:52.000+0000",
+        updated="2026-12-20T12:28:33.000+0000",
+    )]
+    other_import = other_workspace.post("/api/integrations/jira/sync", json={
+        "project_key": "KAFKA", "max_results": 5,
+    }, headers={"X-CSRF-Token": other_workspace.cookies["dw_csrf"]})
+    assert other_import.status_code == 200
+    assert other_import.json()["created"] == 1
+    with main.Session() as db:
+        other_organization_id = db.scalar(select(main.User).where(
+            main.User.email == "jira-other@example.com")).organization_id
+
+    from mcp_server import search_evidence
+
+    monkeypatch.setenv("DRIFTWATCH_MCP_ORGANIZATION_ID", first_organization_id)
+    first_results = search_evidence("KAFKA-21884")
+    assert len(first_results) == 1
+    assert first_results[0]["source_url"].endswith("/KAFKA-21884")
+    assert search_evidence("KAFKA-21883") == []
+    monkeypatch.setenv("DRIFTWATCH_MCP_ORGANIZATION_ID", other_organization_id)
+    other_results = search_evidence("KAFKA-21883")
+    assert len(other_results) == 1
+    assert other_results[0]["source_url"].endswith("/KAFKA-21883")
+
+
+def test_public_jira_sync_rejects_demo_users_and_invalid_project_keys():
+    visitor = TestClient(app)
+    assert visitor.post("/api/demo/start").status_code == 200
+    csrf = {"X-CSRF-Token": visitor.cookies["dw_csrf"]}
+
+    denied = visitor.post("/api/integrations/jira/sync", json={
+        "project_key": "KAFKA", "max_results": 5,
+    }, headers=csrf)
+    assert denied.status_code == 403
+
+    admin = TestClient(app)
+    assert admin.post("/api/auth/register", json={
+        "organization": "Jira Validation Org", "email": "jira-validation@example.com",
+        "password": "CorrectHorseBattery9!",
+    }).status_code == 201
+    invalid = admin.post("/api/integrations/jira/sync", json={
+        "project_key": "KAFKA OR project = HADOOP", "max_results": 5,
+    }, headers={"X-CSRF-Token": admin.cookies["dw_csrf"]})
+    assert invalid.status_code == 422

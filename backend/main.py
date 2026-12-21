@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import hmac
 import hashlib
+import logging
 import math
 import re
 import secrets
@@ -17,8 +18,10 @@ from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, Up
 from fastapi.middleware.cors import CORSMiddleware
 from pwdlib import PasswordHash
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, String, Text, UniqueConstraint, create_engine, inspect, select, text
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, String, Text, UniqueConstraint, create_engine, inspect, select, text, update
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from jira_connector import (PUBLIC_JIRA_BROWSE_URL, PublicJiraError,
+                            fetch_public_jira_issues)
 
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -148,6 +151,56 @@ class Notification(Base):
     finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"), index=True)
     status: Mapped[str] = mapped_column(String(24), default="Unread")
     response: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class MonitoringSchedule(Base):
+    __tablename__ = "monitoring_schedules"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid4()))
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), unique=True, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    interval_minutes: Mapped[int] = mapped_column(default=60)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class MonitoringRun(Base):
+    __tablename__ = "monitoring_runs"
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid4()))
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), index=True)
+    trigger: Mapped[str] = mapped_column(String(24), default="manual")
+    status: Mapped[str] = mapped_column(String(24), default="running")
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    findings_count: Mapped[int] = mapped_column(default=0)
+    routed_count: Mapped[int] = mapped_column(default=0)
+    unrouted_count: Mapped[int] = mapped_column(default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+
+class StakeholderRoute(Base):
+    __tablename__ = "stakeholder_routes"
+    __table_args__ = (UniqueConstraint("organization_id", "team_name", "recipient", name="uq_stakeholder_route"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid4()))
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), index=True)
+    team_name: Mapped[str] = mapped_column(String(160))
+    recipient: Mapped[str] = mapped_column(String(320))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class RoutedNotification(Base):
+    __tablename__ = "routed_notifications"
+    __table_args__ = (UniqueConstraint("organization_id", "finding_id", "recipient", name="uq_routed_finding_recipient"),)
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid4()))
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), index=True)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"), index=True)
+    recipient: Mapped[str] = mapped_column(String(320))
+    monitoring_run_id: Mapped[str | None] = mapped_column(ForeignKey("monitoring_runs.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="Unread")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -284,6 +337,22 @@ class DecisionUpdate(BaseModel):
     owner: str | None = Field(default=None, max_length=320)
 
 
+class MonitoringScheduleUpdate(BaseModel):
+    enabled: bool = False
+    interval_minutes: int = Field(default=60, ge=15, le=10080)
+
+
+class StakeholderRouteCreate(BaseModel):
+    team_name: str = Field(min_length=2, max_length=160)
+    recipient: str = Field(min_length=2, max_length=320)
+
+
+class PublicJiraSyncRequest(BaseModel):
+    project_key: str = Field(default="KAFKA", min_length=2, max_length=15,
+                             pattern=r"^[A-Z][A-Z0-9]{1,14}$")
+    max_results: int = Field(default=5, ge=1, le=20)
+
+
 def set_session(response: Response, user: User) -> None:
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=12)
@@ -319,6 +388,11 @@ def current_user(request: Request) -> User:
         if not user or user.organization_id != organization_id or not session:
             raise HTTPException(401, "Session is invalid or expired")
         return user
+
+
+def require_workspace_admin(user: User) -> None:
+    if user.role != "admin":
+        raise HTTPException(403, "Workspace administrator access is required")
 
 
 @app.post("/api/auth/register", status_code=201)
@@ -808,6 +882,112 @@ def scan(db, organization_id: str) -> list[Finding]:
     return result
 
 
+def monitoring_run_view(run: MonitoringRun) -> dict[str, Any]:
+    return {"id": run.id, "trigger": run.trigger, "status": run.status,
+            "started_at": run.started_at.isoformat(),
+            "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+            "findings_count": run.findings_count, "routed_count": run.routed_count,
+            "unrouted_count": run.unrouted_count, "error": run.error}
+
+
+def run_monitoring_cycle(organization_id: str, trigger: str = "manual") -> dict[str, Any]:
+    """Scan one organization, route matching findings in-app, and retain an execution record."""
+    started_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    with Session() as db:
+        run = MonitoringRun(organization_id=organization_id, trigger=trigger, status="running", started_at=started_at)
+        db.add(run)
+        db.commit()
+        run_id = run.id
+        try:
+            if not evidence_rows(db, organization_id):
+                run.status = "skipped"
+                run.error = "No evidence is available in this organization."
+                run.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                db.commit()
+                return monitoring_run_view(run) | {"routed": []}
+
+            findings = scan(db, organization_id)
+            rules = list(db.scalars(select(StakeholderRoute).where(
+                StakeholderRoute.organization_id == organization_id, StakeholderRoute.enabled.is_(True))))
+            rules_by_team: dict[str, list[StakeholderRoute]] = {}
+            for rule in rules:
+                rules_by_team.setdefault(rule.team_name.casefold(), []).append(rule)
+
+            routed: list[dict[str, Any]] = []
+            unrouted_count = 0
+            for finding in findings:
+                if finding.status in {"Resolved", "Dismissed"}:
+                    continue
+                matching_rules = {rule.id: rule for team in finding.teams
+                                  for rule in rules_by_team.get(team.casefold(), [])}
+                recipients = {rule.recipient.casefold(): rule.recipient for rule in matching_rules.values()}
+                if not recipients:
+                    unrouted_count += 1
+                    continue
+
+                routed_to = []
+                for recipient in recipients.values():
+                    routed_to.append(recipient)
+                    existing = db.scalar(select(RoutedNotification.id).where(
+                        RoutedNotification.organization_id == organization_id,
+                        RoutedNotification.finding_id == finding.id,
+                        RoutedNotification.recipient.ilike(recipient)))
+                    if existing:
+                        continue
+                    db.add(RoutedNotification(organization_id=organization_id, finding_id=finding.id,
+                                              recipient=recipient, monitoring_run_id=run_id))
+                    db.add(AuditEvent(organization_id=organization_id, finding_id=finding.id,
+                                      actor="DriftWatch monitoring", action=f"auto_routed:{recipient}"))
+                    run.routed_count += 1
+                if not finding.owner and len(routed_to) == 1:
+                    finding.owner = routed_to[0]
+                routed.append({"finding_id": finding.id, "title": finding.title,
+                               "teams": finding.teams, "recipients": routed_to})
+
+            run.findings_count = len(findings)
+            run.unrouted_count = unrouted_count
+            run.status = "completed"
+            run.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            db.commit()
+            return monitoring_run_view(run) | {"routed": routed}
+        except Exception:
+            logging.exception("Monitoring cycle failed for organization %s", organization_id)
+            db.rollback()
+            failed_run = db.get(MonitoringRun, run_id)
+            if failed_run:
+                failed_run.status = "failed"
+                failed_run.error = "Monitoring failed. Check the service log for details."
+                failed_run.finished_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                db.commit()
+                return monitoring_run_view(failed_run) | {"routed": []}
+            raise
+
+
+def run_due_monitoring_schedules(now: datetime | None = None) -> list[dict[str, Any]]:
+    """Claim due organization schedules and execute each once; safe for multiple worker processes."""
+    current_time = now or datetime.now(timezone.utc).replace(tzinfo=None)
+    if current_time.tzinfo is not None:
+        current_time = current_time.astimezone(timezone.utc).replace(tzinfo=None)
+    claimed: list[str] = []
+    with Session() as db:
+        due_schedules = list(db.scalars(select(MonitoringSchedule).where(
+            MonitoringSchedule.enabled.is_(True), MonitoringSchedule.next_run_at.is_not(None),
+            MonitoringSchedule.next_run_at <= current_time)))
+        for schedule in due_schedules:
+            expected_next_run = schedule.next_run_at
+            result = db.execute(update(MonitoringSchedule).where(
+                MonitoringSchedule.id == schedule.id,
+                MonitoringSchedule.enabled.is_(True),
+                MonitoringSchedule.next_run_at == expected_next_run).values(
+                    last_run_at=current_time,
+                    next_run_at=current_time + timedelta(minutes=schedule.interval_minutes),
+                    updated_at=current_time))
+            if result.rowcount == 1:
+                claimed.append(schedule.organization_id)
+        db.commit()
+    return [run_monitoring_cycle(organization_id, "scheduled") for organization_id in claimed]
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "service": "DriftWatch"}
@@ -1031,6 +1211,106 @@ def reset_demo(user: Annotated[User, Depends(current_user)]):
     return {"reset": True}
 
 
+def monitoring_schedule_view(schedule: MonitoringSchedule | None) -> dict[str, Any]:
+    if schedule is None:
+        return {"enabled": False, "interval_minutes": 60, "next_run_at": None, "last_run_at": None}
+    return {"enabled": schedule.enabled, "interval_minutes": schedule.interval_minutes,
+            "next_run_at": schedule.next_run_at.isoformat() if schedule.next_run_at else None,
+            "last_run_at": schedule.last_run_at.isoformat() if schedule.last_run_at else None}
+
+
+@app.get("/api/monitoring/schedule")
+def get_monitoring_schedule(user: Annotated[User, Depends(current_user)]):
+    require_workspace_admin(user)
+    with Session() as db:
+        schedule = db.scalar(select(MonitoringSchedule).where(
+            MonitoringSchedule.organization_id == user.organization_id))
+        return monitoring_schedule_view(schedule)
+
+
+@app.put("/api/monitoring/schedule")
+def put_monitoring_schedule(payload: MonitoringScheduleUpdate, user: Annotated[User, Depends(current_user)]):
+    require_workspace_admin(user)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with Session() as db:
+        schedule = db.scalar(select(MonitoringSchedule).where(
+            MonitoringSchedule.organization_id == user.organization_id))
+        if schedule is None:
+            schedule = MonitoringSchedule(organization_id=user.organization_id)
+            db.add(schedule)
+        schedule.enabled = payload.enabled
+        schedule.interval_minutes = payload.interval_minutes
+        schedule.next_run_at = now + timedelta(minutes=payload.interval_minutes) if payload.enabled else None
+        schedule.updated_at = now
+        db.commit()
+        return monitoring_schedule_view(schedule)
+
+
+@app.get("/api/monitoring/runs")
+def list_monitoring_runs(user: Annotated[User, Depends(current_user)], limit: int = 20):
+    require_workspace_admin(user)
+    with Session() as db:
+        rows = db.scalars(select(MonitoringRun).where(
+            MonitoringRun.organization_id == user.organization_id)
+            .order_by(MonitoringRun.started_at.desc()).limit(max(1, min(limit, 100))))
+        return [monitoring_run_view(run) for run in rows]
+
+
+@app.post("/api/monitoring/run")
+def trigger_monitoring_run(user: Annotated[User, Depends(current_user)]):
+    require_workspace_admin(user)
+    return run_monitoring_cycle(user.organization_id, "manual")
+
+
+@app.get("/api/monitoring/routes")
+def list_stakeholder_routes(user: Annotated[User, Depends(current_user)]):
+    require_workspace_admin(user)
+    with Session() as db:
+        rows = db.scalars(select(StakeholderRoute).where(
+            StakeholderRoute.organization_id == user.organization_id).order_by(
+                StakeholderRoute.team_name, StakeholderRoute.recipient))
+        return [{"id": route.id, "team_name": route.team_name,
+                 "recipient": route.recipient, "enabled": route.enabled} for route in rows]
+
+
+@app.post("/api/monitoring/routes", status_code=201)
+def create_stakeholder_route(payload: StakeholderRouteCreate, user: Annotated[User, Depends(current_user)]):
+    require_workspace_admin(user)
+    team_name = payload.team_name.strip()
+    recipient = payload.recipient.strip()
+    if not recipient:
+        raise HTTPException(422, "A stakeholder name or contact is required")
+    with Session() as db:
+        team = next((item for item in db.scalars(select(Team).where(
+            Team.organization_id == user.organization_id)) if item.name.casefold() == team_name.casefold()), None)
+        if not team:
+            raise HTTPException(422, "Team is not part of this organization")
+        team_name = team.name
+        existing_routes = list(db.scalars(select(StakeholderRoute).where(
+            StakeholderRoute.organization_id == user.organization_id)))
+        if any(route.team_name.casefold() == team_name.casefold() and route.recipient.casefold() == recipient.casefold()
+               for route in existing_routes):
+            raise HTTPException(409, "This stakeholder route already exists")
+        route = StakeholderRoute(organization_id=user.organization_id, team_name=team.name,
+                                 recipient=recipient)
+        db.add(route)
+        db.commit()
+        return {"id": route.id, "team_name": route.team_name,
+                "recipient": route.recipient, "enabled": route.enabled}
+
+
+@app.delete("/api/monitoring/routes/{route_id}", status_code=204)
+def delete_stakeholder_route(route_id: str, user: Annotated[User, Depends(current_user)]):
+    require_workspace_admin(user)
+    with Session() as db:
+        route = db.scalar(select(StakeholderRoute).where(
+            StakeholderRoute.id == route_id, StakeholderRoute.organization_id == user.organization_id))
+        if not route:
+            raise HTTPException(404, "Stakeholder route not found")
+        db.delete(route)
+        db.commit()
+
+
 @app.post("/api/scan")
 def run_scan(user: Annotated[User, Depends(current_user)]):
     with Session() as db:
@@ -1071,6 +1351,53 @@ async def upload_evidence(file: Annotated[UploadFile, File(...)], user: Annotate
         return {"id": e.id, "title": e.title, "status": "stored; run an intelligence scan to analyse"}
 
 
+@app.post("/api/integrations/jira/sync")
+def sync_public_jira(payload: PublicJiraSyncRequest, user: Annotated[User, Depends(current_user)]):
+    require_workspace_admin(user)
+    try:
+        issues = fetch_public_jira_issues(payload.project_key, payload.max_results)
+    except PublicJiraError as error:
+        raise HTTPException(502, "The public Jira project could not be read") from error
+
+    created = updated = unchanged = 0
+    with Session() as db:
+        for issue in issues:
+            source_url = f"{PUBLIC_JIRA_BROWSE_URL}/{issue.key}"
+            title = f"{issue.key}: {issue.summary}"[:240]
+            content = (f"Public Apache Jira project: {payload.project_key}\n"
+                       f"Issue: {issue.key}\nSummary: {issue.summary}\n"
+                       f"Status: {issue.status}\nCreated: {issue.created}\nUpdated: {issue.updated}")
+            content_hash = hashlib.sha256(content.encode()).hexdigest()
+            existing = db.scalar(select(Evidence).where(
+                Evidence.organization_id == user.organization_id,
+                Evidence.kind == "jira",
+                Evidence.source_url == source_url))
+            if existing:
+                if existing.content_hash == content_hash:
+                    unchanged += 1
+                    continue
+                existing.title = title
+                existing.content = content
+                existing.content_hash = content_hash
+                updated += 1
+                continue
+            db.add(Evidence(
+                organization_id=user.organization_id,
+                title=title,
+                kind="jira",
+                team="Unassigned",
+                source_url=source_url,
+                content_hash=content_hash,
+                content=content,
+            ))
+            created += 1
+        db.commit()
+
+    return {"project_key": payload.project_key, "fetched": len(issues),
+            "created": created, "updated": updated, "unchanged": unchanged,
+            "write_back": False}
+
+
 @app.get("/api/audit")
 def audit(user: Annotated[User, Depends(current_user)]):
     with Session() as db:
@@ -1105,6 +1432,37 @@ def list_notifications(user: Annotated[User, Depends(current_user)]):
         return [{"id": notification.id, "finding_id": finding.id, "title": finding.title, "severity": finding.severity,
                  "status": notification.status, "response": notification.response, "teams": finding.teams,
                  "created_at": notification.created_at.isoformat()} for notification, finding in rows]
+
+
+@app.get("/api/routed-notifications")
+def list_routed_notifications(user: Annotated[User, Depends(current_user)]):
+    with Session() as db:
+        rows = db.execute(select(RoutedNotification, Finding).join(
+            Finding, Finding.id == RoutedNotification.finding_id).where(
+                RoutedNotification.organization_id == user.organization_id,
+                Finding.organization_id == user.organization_id).order_by(RoutedNotification.created_at.desc()))
+        return [{"id": routed.id, "finding_id": finding.id, "title": finding.title,
+                 "severity": finding.severity, "status": routed.status, "teams": finding.teams,
+                 "recipient": routed.recipient, "owner": finding.owner,
+                 "created_at": routed.created_at.isoformat()}
+                for routed, finding in rows]
+
+
+@app.post("/api/routed-notifications/{routed_notification_id}/acknowledge")
+def acknowledge_routed_notification(routed_notification_id: str, user: Annotated[User, Depends(current_user)]):
+    with Session() as db:
+        routed = db.scalar(select(RoutedNotification).where(
+            RoutedNotification.id == routed_notification_id,
+            RoutedNotification.organization_id == user.organization_id))
+        if not routed:
+            raise HTTPException(404, "Routed notification not found")
+        if routed.status != "Acknowledged":
+            routed.status = "Acknowledged"
+            routed.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            db.add(AuditEvent(organization_id=user.organization_id, finding_id=routed.finding_id,
+                              actor=user.email, action="routed_notification_acknowledged"))
+            db.commit()
+        return {"id": routed.id, "status": routed.status}
 
 
 class NotificationAction(BaseModel):

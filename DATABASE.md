@@ -1,6 +1,6 @@
 # Database
 
-SQLAlchemy 2 models cover organizations, users, server-side auth sessions, teams, initiatives, evidence, findings, audit events and notifications. Organization IDs scope customer records. JSON fields store finding teams, initiatives, evidence references and actions.
+SQLAlchemy 2 models cover organizations, users, server-side auth sessions, teams, initiatives, evidence, findings, audit events, notifications and monitoring records. Organization IDs scope customer records. Evidence stores source URLs and content hashes; the bounded public Jira import uses the issue URL and hash to update or skip an existing record within that organization.
 
 ## Environments
 

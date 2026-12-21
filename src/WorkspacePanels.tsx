@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { FileText, Plus, Upload } from 'lucide-react';
+import { Download, FileText, Plus, Upload } from 'lucide-react';
 
 type Team = { id: string; name: string; description: string };
 type Initiative = { id: string; name: string; summary: string; status: string; owner: string; team_id: string | null; team: string };
 type Evidence = { id: string; title: string; kind: string; team: string; initiative_id: string | null; source_url: string; author: string; content: string; created_at: string };
+type JiraSyncResult = { project_key: string; fetched: number; created: number; updated: number; unchanged: number; write_back: boolean };
 const request = async <T,>(url: string, init?: RequestInit): Promise<T> => {
   const csrf = document.cookie.split('; ').find((value) => value.startsWith('dw_csrf='))?.split('=')[1];
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) };
@@ -98,7 +99,7 @@ export function TeamsInitiativesPanel({ onChange }: { onChange: () => Promise<vo
   </div>;
 }
 
-export function EvidenceLibraryPanel({ onUpload }: { onUpload: () => Promise<void> }) {
+export function EvidenceLibraryPanel({ onUpload, isAdmin }: { onUpload: () => Promise<void>; isAdmin: boolean }) {
   const [items, setItems] = useState<Evidence[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [initiatives, setInitiatives] = useState<Initiative[]>([]);
@@ -106,7 +107,9 @@ export function EvidenceLibraryPanel({ onUpload }: { onUpload: () => Promise<voi
   const [initiativeId, setInitiativeId] = useState('');
   const [author, setAuthor] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
+  const [jiraProjectKey, setJiraProjectKey] = useState('KAFKA');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const refresh = async () => {
     try {
@@ -114,27 +117,43 @@ export function EvidenceLibraryPanel({ onUpload }: { onUpload: () => Promise<voi
         request<Evidence[]>('/api/evidence'), request<Team[]>('/api/teams'), request<Initiative[]>('/api/initiatives'),
       ]);
       setItems(evidenceRows); setTeams(teamRows); setInitiatives(initiativeRows);
+      setError('');
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Could not load evidence'); }
   };
   useEffect(() => { void refresh(); }, []);
   const upload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]; if (!file) return;
     const data = new FormData(); data.append('file', file); data.append('team', team); data.append('initiative_id', initiativeId); data.append('author', author); data.append('source_url', sourceUrl);
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setNotice('');
     try {
       await request('/api/evidence/upload', { method: 'POST', body: data });
       setAuthor(''); setSourceUrl(''); setInitiativeId(''); setTeam('Unassigned'); await refresh(); await onUpload();
     } catch (problem) { setError(problem instanceof Error ? problem.message : 'Upload failed'); }
     finally { setBusy(false); event.target.value = ''; }
   };
+  const importJira = async () => {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      const result = await request<JiraSyncResult>('/api/integrations/jira/sync', {
+        method: 'POST', body: JSON.stringify({ project_key: jiraProjectKey, max_results: 5 }),
+      });
+      await refresh(); await onUpload();
+      setNotice(`${result.project_key}: ${result.created} added, ${result.updated} updated, ${result.unchanged} unchanged. Jira was not modified.`);
+    } catch (problem) { setError(problem instanceof Error ? problem.message : 'Jira import failed'); }
+    finally { setBusy(false); }
+  };
   return <section className="panel evidence-library">
-    <div className="panel-head"><div><div className="section-title">Source evidence <span className="count-pill">{items.length}</span></div><p>Customer-owned documents and transcripts indexed by DriftWatch</p></div></div>
+    <div className="panel-head"><div><div className="section-title">Source evidence <span className="count-pill">{items.length}</span></div><p>Uploaded files and public Jira issue summaries indexed by DriftWatch</p></div></div>
     <div className="evidence-upload-fields"><select aria-label="Evidence team" value={team} onChange={(event) => setTeam(event.target.value)}><option>Unassigned</option>{teams.map((item) => <option key={item.id}>{item.name}</option>)}</select>
       <select aria-label="Linked initiative" value={initiativeId} onChange={(event) => setInitiativeId(event.target.value)}><option value="">No initiative link</option>{initiatives.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
       <input maxLength={320} placeholder="Author (optional)" value={author} onChange={(event) => setAuthor(event.target.value)} />
       <input type="url" maxLength={2048} placeholder="Source URL (optional)" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} />
       <label className="btn btn-primary upload-button"><Upload size={15} />{busy ? 'Uploading…' : 'Upload TXT / Markdown'}<input type="file" accept=".txt,.md,.markdown" disabled={busy} onChange={upload} /></label>
+      {isAdmin && <><input aria-label="Public Apache Jira project key" maxLength={15} value={jiraProjectKey} onChange={(event) => setJiraProjectKey(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15))} />
+        <button className="btn btn-light" disabled={busy || !/^[A-Z][A-Z0-9]{1,14}$/.test(jiraProjectKey)} onClick={() => void importJira()}><Download size={15} />{busy ? 'Importing…' : 'Import 5 public Jira issues'}</button></>}
     </div>
+    {isAdmin && <small className="source-meta">Read-only Apache Jira sample. Imports issue keys, summaries, statuses and timestamps; no credentials or write-back.</small>}
+    {notice && <div className="workspace-notice" role="status">{notice}</div>}
     {error && <div className="workspace-notice" role="alert">{error}</div>}
     {items.map((item) => <article className="source-record" key={item.id}><div className="source-heading"><span className="qa-icon"><FileText size={16} /></span><div><b>{item.title}</b><small>{item.team} · {item.kind} · {new Date(item.created_at).toLocaleString()}</small></div></div>{item.author && <div className="source-meta">Author: {item.author}</div>}{item.source_url && <div className="source-meta">Reference: <a href={item.source_url} target="_blank" rel="noreferrer">{item.source_url}</a></div>}<p>{item.content}</p></article>)}
     {!items.length && !error && <div className="management-empty">No source material yet. Upload evidence or use the optional demo data.</div>}
