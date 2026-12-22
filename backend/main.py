@@ -135,6 +135,8 @@ class Finding(Base):
     confidence: Mapped[float] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(30), default="New")
     fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    identity_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    evidence_state_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     teams: Mapped[list[str]] = mapped_column(JSON, default=list)
     initiatives: Mapped[list[str]] = mapped_column(JSON, default=list)
     evidence_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -261,7 +263,8 @@ def initialize_schema() -> None:
             "teams": {"is_demo": "BOOLEAN DEFAULT 0"},
             "initiatives": {"is_demo": "BOOLEAN DEFAULT 0"},
             "evidence": {"organization_id": "VARCHAR", "initiative_id": "VARCHAR", "source_url": "VARCHAR(2048) DEFAULT ''", "author": "VARCHAR(320) DEFAULT ''", "content_hash": "VARCHAR(64) DEFAULT ''", "is_demo": "BOOLEAN DEFAULT 0"},
-            "findings": {"organization_id": "VARCHAR", "fingerprint": "VARCHAR(64)"},
+            "findings": {"organization_id": "VARCHAR", "fingerprint": "VARCHAR(64)",
+                         "identity_fingerprint": "VARCHAR(64)", "evidence_state_hash": "VARCHAR(64)"},
             "audit_events": {"organization_id": "VARCHAR", "reason": "TEXT",
                              "feedback_category": "VARCHAR(40)",
                              "finding_fingerprint": "VARCHAR(64)"},
@@ -741,89 +744,144 @@ def evidence_rows(db, organization_id: str) -> list[Evidence]:
 FindingCandidate = tuple[str, str, str, str, float, list[str], list[str], list[str], str, list[str]]
 
 
-def candidate_fingerprint(candidate: FindingCandidate, evidence_by_id: dict[str, Evidence]) -> str:
-    typ, title, description, severity, confidence, affected_teams, initiative_names, evidence_ids, impact, actions = candidate
-    evidence = []
+def fingerprint_hash(value: dict[str, Any]) -> str:
+    canonical = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def finding_identity_fingerprint(
+    finding_type: str, affected_teams: list[str] | None, initiative_names: list[str] | None,
+) -> str:
+    def normalized(values: list[str] | None) -> list[str]:
+        return sorted({str(value).strip().casefold() for value in (values or []) if str(value).strip()})
+
+    return fingerprint_hash({
+        "type": finding_type,
+        "teams": normalized(affected_teams),
+        "initiatives": normalized(initiative_names),
+    })
+
+
+def candidate_identity_fingerprint(candidate: FindingCandidate) -> str:
+    typ, _, _, _, _, affected_teams, initiative_names, _, _, _ = candidate
+    return finding_identity_fingerprint(typ, affected_teams, initiative_names)
+
+
+def candidate_evidence_state_hash(
+    candidate: FindingCandidate, evidence_by_id: dict[str, Evidence],
+) -> str:
+    _, _, _, _, _, _, _, evidence_ids, impact, actions = candidate
+    evidence_state = []
     for evidence_id in sorted(set(evidence_ids)):
         source = evidence_by_id.get(evidence_id)
-        evidence.append({
+        evidence_state.append({
             "id": evidence_id,
             "title": source.title if source else "",
-            "kind": source.kind if source else "",
             "team": source.team if source else "",
             "initiative_id": source.initiative_id if source else None,
-            "source_url": source.source_url if source else "",
-            "author": source.author if source else "",
             "content_hash": hashlib.sha256(source.content.encode("utf-8")).hexdigest() if source else "",
         })
-    fingerprint_input = {
+    return fingerprint_hash({
         "rule_version": SCAN_RULE_VERSION,
-        "type": typ,
-        "title": title,
-        "description": description,
-        "severity": severity,
-        "confidence": confidence,
-        "teams": sorted(set(affected_teams)),
-        "initiatives": sorted(set(initiative_names)),
-        "evidence": evidence,
+        "evidence": evidence_state,
         "impact": impact,
         "actions": actions,
-    }
-    canonical = json.dumps(fingerprint_input, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    })
+
+
+def reopening_notification_response(feedback: AuditEvent | None) -> str:
+    message = "Reopened after linked evidence or material impact/actions changed."
+    if feedback is None:
+        return message
+    details = []
+    if feedback.feedback_category:
+        details.append(f"category: {feedback.feedback_category}")
+    if feedback.reason and feedback.reason.strip():
+        details.append(f"reason: {feedback.reason.strip()}")
+    if not details:
+        return f"{message} The previous dismissal had no recorded reason."
+    return f"{message} Previous dismissal — {'; '.join(details)}."
+
+
+def latest_dismissal_feedback(db, organization_id: str, finding_id: str,
+                              evidence_state_hash: str | None = None) -> AuditEvent | None:
+    query = select(AuditEvent).where(
+        AuditEvent.organization_id == organization_id,
+        AuditEvent.finding_id == finding_id,
+        AuditEvent.action == "dismiss",
+    )
+    if evidence_state_hash is not None:
+        query = query.where(AuditEvent.finding_fingerprint == evidence_state_hash)
+    return db.scalar(query.order_by(AuditEvent.created_at.desc()).limit(1))
+
+
+def set_dismissed_notification(db, organization_id: str, finding: Finding,
+                               notification: Notification | None, response: str) -> None:
+    if notification:
+        notification.status = "Dismissed"
+        notification.response = response
+    else:
+        db.add(Notification(organization_id=organization_id, finding_id=finding.id,
+                            status="Dismissed", response=response))
+
+
+def preserve_legacy_dismissal(db, organization_id: str, finding: Finding,
+                              notification: Notification | None, evidence_state_hash: str) -> None:
+    feedback = latest_dismissal_feedback(db, organization_id, finding.id)
+    if feedback:
+        feedback.finding_fingerprint = evidence_state_hash
+    response = feedback.reason if feedback and feedback.reason else "Previously dismissed; no reason was recorded"
+    set_dismissed_notification(db, organization_id, finding, notification, response)
+
+
+def reopen_dismissed_finding(db, organization_id: str, finding: Finding,
+                             notification: Notification | None, evidence_state_hash: str) -> None:
+    feedback = latest_dismissal_feedback(db, organization_id, finding.id)
+    response = reopening_notification_response(feedback)
+    finding.status = "New"
+    if notification:
+        notification.status = "Unread"
+        notification.response = response
+    else:
+        db.add(Notification(organization_id=organization_id, finding_id=finding.id,
+                            status="Unread", response=response))
+    db.add(AuditEvent(organization_id=organization_id, finding_id=finding.id,
+                      actor="DriftWatch scanner", action="finding_reopened",
+                      reason=feedback.reason if feedback else None,
+                      feedback_category=feedback.feedback_category if feedback else None,
+                      finding_fingerprint=evidence_state_hash))
 
 
 def reconcile_dismissal_feedback(
     db,
     organization_id: str,
     finding: Finding,
-    previous_fingerprint: str | None,
-    fingerprint: str,
-    was_legacy_dismissal: bool,
+    previous_evidence_state_hash: str | None,
+    evidence_state_hash: str,
+    was_legacy_state: bool,
     was_dismissed: bool,
     was_resolved: bool,
 ) -> None:
     if was_resolved:
         finding.status = "Resolved"
         return
-    if was_legacy_dismissal:
-        legacy_feedback = db.scalar(select(AuditEvent).where(
-            AuditEvent.organization_id == organization_id,
-            AuditEvent.finding_id == finding.id,
-            AuditEvent.action == "dismiss",
-            AuditEvent.finding_fingerprint.is_(None),
-        ).order_by(AuditEvent.created_at.desc()).limit(1))
-        if legacy_feedback:
-            legacy_feedback.finding_fingerprint = fingerprint
-        return
-
-    matching_feedback = db.scalar(select(AuditEvent).where(
-        AuditEvent.organization_id == organization_id,
-        AuditEvent.finding_id == finding.id,
-        AuditEvent.action == "dismiss",
-        AuditEvent.finding_fingerprint == fingerprint,
-    ).order_by(AuditEvent.created_at.desc()).limit(1))
     notification = db.scalar(select(Notification).where(
         Notification.organization_id == organization_id,
         Notification.finding_id == finding.id))
 
+    if was_legacy_state:
+        if was_dismissed:
+            preserve_legacy_dismissal(db, organization_id, finding, notification, evidence_state_hash)
+        return
+
+    matching_feedback = latest_dismissal_feedback(db, organization_id, finding.id, evidence_state_hash)
+
     if matching_feedback:
         finding.status = "Dismissed"
-        if notification:
-            notification.status = "Dismissed"
-            notification.response = matching_feedback.reason or "Previously dismissed for this unchanged signal"
-        else:
-            db.add(Notification(organization_id=organization_id, finding_id=finding.id,
-                                status="Dismissed", response=matching_feedback.reason or ""))
-    elif was_dismissed and previous_fingerprint != fingerprint:
-        finding.status = "New"
-        if notification:
-            notification.status = "Unread"
-            notification.response = ""
-        else:
-            db.add(Notification(organization_id=organization_id, finding_id=finding.id))
-        db.add(AuditEvent(organization_id=organization_id, finding_id=finding.id,
-                          actor="DriftWatch scanner", action="finding_reopened"))
+        set_dismissed_notification(db, organization_id, finding, notification,
+                                   matching_feedback.reason or "Previously dismissed for this unchanged signal")
+    elif was_dismissed and previous_evidence_state_hash != evidence_state_hash:
+        reopen_dismissed_finding(db, organization_id, finding, notification, evidence_state_hash)
 
 
 def scan(db, organization_id: str) -> list[Finding]:
@@ -970,25 +1028,44 @@ def scan(db, organization_id: str) -> list[Finding]:
                            "A downstream initiative may miss its plan if the upstream capability is not delivered.",
                            ["Confirm the delivery plan with the dependency owner", "Review downstream milestones and agree a mitigation"]))
 
-    existing = {f.title: f for f in db.scalars(select(Finding).where(Finding.organization_id == organization_id))}
+    existing_findings = list(db.scalars(select(Finding).where(Finding.organization_id == organization_id)))
+    existing_by_identity: dict[str, Finding] = {}
+    existing_by_title: dict[str, Finding] = {}
+    for existing_finding in existing_findings:
+        identity = existing_finding.identity_fingerprint or finding_identity_fingerprint(
+            existing_finding.type, existing_finding.teams, existing_finding.initiatives)
+        existing_by_identity.setdefault(identity, existing_finding)
+        existing_by_title.setdefault(existing_finding.title, existing_finding)
     evidence_by_id = {doc.id: doc for doc in docs}
     result = []
+    matched_finding_ids: set[str] = set()
     for candidate in candidates:
         typ, title, description, severity, confidence, affected_teams, initiative_names, eids, impact, actions = candidate
-        fingerprint = candidate_fingerprint(candidate, evidence_by_id)
-        f = existing.get(title)
+        identity_fingerprint = candidate_identity_fingerprint(candidate)
+        evidence_state_hash = candidate_evidence_state_hash(candidate, evidence_by_id)
+        f = existing_by_identity.get(identity_fingerprint)
+        if f and f.id in matched_finding_ids:
+            f = None
+        if f is None:
+            f = existing_by_title.get(title)
+            if f and f.id in matched_finding_ids:
+                f = None
         if f is None:
             f = Finding(organization_id=organization_id, type=typ, title=title, description=description, severity=severity, confidence=confidence,
                         teams=affected_teams, initiatives=initiative_names, evidence_ids=eids, impact=impact,
-                        actions=actions, fingerprint=fingerprint)
+                        actions=actions, fingerprint=evidence_state_hash,
+                        identity_fingerprint=identity_fingerprint,
+                        evidence_state_hash=evidence_state_hash)
             db.add(f)
             db.flush()
             db.add(Notification(organization_id=organization_id, finding_id=f.id))
         else:
-            previous_fingerprint = f.fingerprint
-            was_legacy_dismissal = f.status == "Dismissed" and previous_fingerprint is None
+            previous_evidence_state_hash = f.evidence_state_hash
+            was_legacy_state = f.identity_fingerprint is None or f.evidence_state_hash is None
             was_dismissed = f.status == "Dismissed"
             was_resolved = f.status == "Resolved"
+            f.type = typ
+            f.title = title
             f.description = description
             f.severity = severity
             f.confidence = confidence
@@ -997,12 +1074,16 @@ def scan(db, organization_id: str) -> list[Finding]:
             f.evidence_ids = eids
             f.impact = impact
             f.actions = actions
-            f.fingerprint = fingerprint
+            f.identity_fingerprint = identity_fingerprint
+            f.evidence_state_hash = evidence_state_hash
+            # Keep the existing API/MCP fingerprint field as a compatibility alias for evidence state.
+            f.fingerprint = evidence_state_hash
             f.updated_at = datetime.now(timezone.utc)
             reconcile_dismissal_feedback(
-                db, organization_id, f, previous_fingerprint, fingerprint,
-                was_legacy_dismissal, was_dismissed, was_resolved,
+                db, organization_id, f, previous_evidence_state_hash, evidence_state_hash,
+                was_legacy_state, was_dismissed, was_resolved,
             )
+        matched_finding_ids.add(f.id)
         result.append(f)
     db.commit()
     return result
@@ -1207,7 +1288,7 @@ def finding_action(finding_id: str, payload: FindingAction, user: Annotated[User
             action=payload.action,
             reason=reason,
             feedback_category=payload.feedback_category if payload.action == "dismiss" else None,
-            finding_fingerprint=f.fingerprint if payload.action == "dismiss" else None,
+            finding_fingerprint=(f.evidence_state_hash or f.fingerprint) if payload.action == "dismiss" else None,
         ))
         db.commit()
         return as_finding(f)

@@ -104,9 +104,9 @@ Admins can also schedule checks and send matching findings to team contacts as i
 
 Application tests used disposable SQLite and PostgreSQL databases with made-up organisation data. In Docker, an admin imported three live issue summaries from Apache Kafka's public Jira project, and a fresh Northstar demo loaded five more. The records appeared in DriftWatch with links to their public Jira pages; resetting the demo removed its five Jira records and kept the Northstar sample. The requests used no Jira credentials and did not write to Jira. The checks that passed were:
 
-- **Backend:** the fourteen-test workflow suite passed locally, including categorized dismissal reasons, long-reason storage, fingerprint suppression/reopening, legacy-schema adoption, OpenClaw feedback scoping, monitoring suppression counts, and backend fallback classification.
-- **Frontend:** the TypeScript check, production build and seven Vitest tests passed in Docker's Node 22 build stage. The tests cover the Evidence Library and Chrome on-device feedback assistance. The screenshot workflow also exercised the demo loader in a real browser; there is no automated browser end-to-end suite yet.
-- **Database migrations:** the earlier Compose check upgraded PostgreSQL through `0003_monitoring`; a disposable SQLite database at that revision now verifies `0004_dismissal_feedback` adds its columns and preserves legacy reasons.
+- **Backend:** the fifteen-test workflow suite passed locally, including categorized dismissal reasons, split identity/evidence-state suppression, presentation-only and confidence-jitter stability, material-evidence reopening, and prior-reason retention in notifications.
+- **Frontend:** the TypeScript check, production build and eight Vitest tests passed locally on Node.js 24.24.0. The tests cover the Evidence Library, Chrome on-device feedback assistance and reopened-notification display. The screenshot workflow also exercised the demo loader in a real browser; there is no automated browser end-to-end suite yet.
+- **Database migrations:** a disposable SQLite database upgraded through `0005_split_finding_fingerprints`; a simulated `0004_dismissal_feedback` schema verified that the new migration adds the identity and evidence-state columns.
 - **Docker Compose:** the backend and web images built, and the PostgreSQL, backend, monitoring worker and web services started in an isolated Compose project. The database became healthy, the API and web-to-API health checks passed, the frontend served its app shell, and PostgreSQL reached migration `0003_monitoring`.
 - **MCP tools:** a prior Python test client called the original seven tools. The current workflow regression confirms nine tools are registered and directly tests the two new feedback functions, including tenant isolation. The expanded list has not yet been re-probed over stdio.
 - **OpenClaw:** the earlier MCP check found the original seven tools without errors and discovered two skills. The third skill and expanded nine-tool inventory need a fresh Gateway discovery check. An isolated Gateway previously passed its sign-in-protected health check.
@@ -117,7 +117,7 @@ More setup detail is in [OPENCLAW_SETUP.md](OPENCLAW_SETUP.md), [MCP_SETUP.md](M
 
 ## Demo
 
-Pre-requisite: clone the [repo](https://github.com/ujjavala/drift-watch)
+**Video walkthrough:** [Watch the DriftWatch demo](https://www.youtube.com/watch?v=CsNRaKPOxKM&t=1s).
 
 The fictional Northstar sample data lets you try the workflow:
 
@@ -129,7 +129,13 @@ The fictional Northstar sample data lets you try the workflow:
 
 The demo shows possible differences in technical choices, a dependency marked at risk, conflicting decisions, possible duplicate work, changing plans and a possible missing security approval. It can also show real issue metadata from Apache's public Kafka Jira project. This is an optional sample, not a private Jira connection; the no-login workspace does **not** discover every dependency automatically or send email or push messages.
 
-## Run locally
+## Track
+
+**Workshop Wonders** — DriftWatch addresses workplace knowledge management and business intelligence: teams can use OpenClaw's tenant-scoped MCP tools and skills to search evidence, inspect findings, run scans and monitoring, and review assignments and dismissal feedback. It turns scattered project information into reviewable coordination signals while leaving decisions with people. This is a workplace workflow, rather than personal administration or a novelty-first autonomous-agent experiment.
+
+## Setup
+
+Source code: [ujjavala/drift-watch on GitHub](https://github.com/ujjavala/drift-watch).
 
 You need Python 3.13 and Node.js 20 or newer to run the app. The current Vitest test dependencies require Node.js 22.19 or newer. Start the API and website in two separate terminals.
 

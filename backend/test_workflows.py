@@ -51,8 +51,10 @@ def test_startup_adopts_legacy_dismissal_reason(tmp_path, monkeypatch):
             "SELECT action, reason FROM audit_events WHERE id = 'legacy-event'"
         ).one()
         monitoring_columns = {column["name"] for column in inspect(connection).get_columns("monitoring_runs")}
+        finding_columns = {column["name"] for column in inspect(connection).get_columns("findings")}
     assert event == ("dismiss", "Keep this reason")
     assert "suppressed_count" in monitoring_columns
+    assert {"identity_fingerprint", "evidence_state_hash"} <= finding_columns
     legacy_engine.dispose()
 
 
@@ -90,6 +92,35 @@ def test_demo_scan_and_evidence_workflow():
 def test_action_validation():
     response = client.post("/api/findings/not-real/actions", json={"action": "dismiss"}, headers=csrf_headers())
     assert response.status_code == 422
+
+
+def test_finding_identity_is_stable_when_evidence_set_changes():
+    first_evidence = main.Evidence(
+        id="evidence-one", title="Vault design", team="Security", content="Original evidence",
+    )
+    second_evidence = main.Evidence(
+        id="evidence-two", title="Review note", team="Security", content="Additional evidence",
+    )
+    evidence_by_id = {first_evidence.id: first_evidence, second_evidence.id: second_evidence}
+    candidate = (
+        "security_governance", "Security review needed: Vault", "Original description", "High", .72,
+        ["Security"], ["Vault"], [first_evidence.id], "Sensitive information needs review", ["Request review"],
+    )
+    presentation_change = (
+        "security_governance", "Updated title", "Rewritten description", "Medium", .75,
+        ["Security"], ["Vault"], [first_evidence.id], "Sensitive information needs review", ["Request review"],
+    )
+    evidence_added = (*candidate[:7], [first_evidence.id, second_evidence.id], *candidate[8:])
+    evidence_removed = (*candidate[:7], [second_evidence.id], *candidate[8:])
+
+    identity = main.candidate_identity_fingerprint(candidate)
+    state = main.candidate_evidence_state_hash(candidate, evidence_by_id)
+    assert main.candidate_identity_fingerprint(presentation_change) == identity
+    assert main.candidate_evidence_state_hash(presentation_change, evidence_by_id) == state
+    assert main.candidate_identity_fingerprint(evidence_added) == identity
+    assert main.candidate_identity_fingerprint(evidence_removed) == identity
+    assert main.candidate_evidence_state_hash(evidence_added, evidence_by_id) != state
+    assert main.candidate_evidence_state_hash(evidence_removed, evidence_by_id) != state
 
 
 def test_dismissal_feedback_is_scoped_visible_to_openclaw_and_fingerprint_aware(monkeypatch):
@@ -168,7 +199,19 @@ def test_dismissal_feedback_is_scoped_visible_to_openclaw_and_fingerprint_aware(
     assert changed.status_code == 200
     changed_scan = visitor.post("/api/scan", headers=headers)
     assert changed_scan.status_code == 200
-    assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "New"
+    assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "Dismissed"
+
+    original_state_hash = main.candidate_evidence_state_hash
+
+    def confidence_jitter(candidate, evidence_by_id):
+        jittered_candidate = (*candidate[:4], candidate[4] + 0.03, *candidate[5:])
+        return original_state_hash(jittered_candidate, evidence_by_id)
+
+    monkeypatch.setattr(main, "candidate_evidence_state_hash", confidence_jitter)
+    confidence_scan = visitor.post("/api/scan", headers=headers)
+    assert confidence_scan.status_code == 200
+    assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "Dismissed"
+    monkeypatch.setattr(main, "candidate_evidence_state_hash", original_state_hash)
 
     restored = visitor.patch(f"/api/dependencies/{dependency_row['id']}", json={
         "description": original_description,
@@ -177,6 +220,51 @@ def test_dismissal_feedback_is_scoped_visible_to_openclaw_and_fingerprint_aware(
     restored_scan = visitor.post("/api/scan", headers=headers)
     assert restored_scan.status_code == 200
     assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "Dismissed"
+
+    with main.Session() as db:
+        changed_evidence = db.scalar(select(main.Evidence).where(
+            main.Evidence.organization_id == organization_id,
+            main.Evidence.title == "Customer Hub dependency ticket",
+        ))
+        assert changed_evidence is not None
+        original_evidence_content = changed_evidence.content
+        changed_evidence.content = original_evidence_content + "\nAcceptance criteria now require a verified service contract."
+        db.commit()
+
+    material_change_scan = visitor.post("/api/scan", headers=headers)
+    assert material_change_scan.status_code == 200
+    assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "New"
+    reopened_notification = next(item for item in visitor.get("/api/notifications").json()
+                                if item["finding_id"] == dependency_finding["id"])
+    assert reopened_notification["status"] == "Unread"
+    assert "false_positive" in reopened_notification["response"]
+    assert reason.strip() in reopened_notification["response"]
+    reopened_events = [item for item in visitor.get("/api/audit").json()
+                       if item["finding_id"] == dependency_finding["id"]
+                       and item["action"] == "finding_reopened"]
+    assert len(reopened_events) == 1
+    assert reopened_events[0]["reason"] == reason.strip()
+    assert reopened_events[0]["feedback_category"] == "false_positive"
+
+    repeated_material_change_scan = visitor.post("/api/scan", headers=headers)
+    assert repeated_material_change_scan.status_code == 200
+    assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "New"
+    assert len([item for item in visitor.get("/api/audit").json()
+                if item["finding_id"] == dependency_finding["id"]
+                and item["action"] == "finding_reopened"]) == 1
+
+    with main.Session() as db:
+        changed_evidence = db.scalar(select(main.Evidence).where(
+            main.Evidence.organization_id == organization_id,
+            main.Evidence.title == "Customer Hub dependency ticket",
+        ))
+        assert changed_evidence is not None
+        changed_evidence.content = original_evidence_content
+        db.commit()
+    restored_evidence_scan = visitor.post("/api/scan", headers=headers)
+    assert restored_evidence_scan.status_code == 200
+    assert visitor.get(f"/api/findings/{dependency_finding['id']}").json()["status"] == "Dismissed"
+
     monitoring = main.run_monitoring_cycle(organization_id)
     assert monitoring["status"] == "completed"
     assert monitoring["suppressed_count"] >= 1

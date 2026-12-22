@@ -9,8 +9,8 @@ Tools:
 - `run_monitoring_cycle` runs one monitoring cycle and can write findings, in-app routed assignments, owner labels, and audit events.
 - `get_monitoring_status` reads the configured schedule and latest run.
 - `list_routed_assignments` reads in-app stakeholder assignments.
-- `list_dismissal_feedback` reads categorized finding-dismissal reasons and whether each still matches the current candidate fingerprint.
-- `summarize_dismissal_feedback` aggregates dismissal events by category, finding type, and whether the candidate has since changed.
+- `list_dismissal_feedback` reads categorized finding-dismissal reasons and whether each still matches the current evidence-state hash.
+- `summarize_dismissal_feedback` aggregates dismissal events by category, finding type, and whether the evidence state has since changed.
 
 The MCP server exposes nine tools. Monitoring cycles use deterministic rules; no external AI is called. Run results include the number of dismissed signals suppressed. The optional scheduler is managed by DriftWatch's backend worker, not by MCP. Only an authenticated workspace administrator can enable the schedule or manage stakeholder routes in the app. Routing creates in-app records only; it does not deliver email, chat, or webhook notifications. Stakeholder destinations are configured labels/contact strings, not necessarily registered DriftWatch users. Feedback tools are read-only; OpenClaw can propose rule improvements but cannot edit rules or finding state.
 
