@@ -118,7 +118,7 @@ export function MonitoringPanel() {
       </section>
 
       <section className="panel monitoring-card">
-        <div className="panel-head"><div><div className="section-title"><Plus size={16}/> Stakeholder routing</div><p>Route new active findings to configured team contacts in the shared in-app queue. No email or external message is sent.</p></div></div>
+        <div className="panel-head"><div><div className="section-title"><Plus size={16}/> Stakeholder routing</div><p>Configure stakeholder contacts by team. Monitoring creates a routed-assignment record and audit event for each newly matched open finding/contact pair. If exactly one contact matches and no owner is set, that contact label becomes the finding owner.</p></div></div>
         <form className="monitoring-route-form" onSubmit={(event) => void addRoute(event)}>
           <label className="monitoring-field">Affected team
             <select required value={teamName} onChange={(event) => setTeamName(event.target.value)}>{teams.map((team) => <option value={team.name} key={team.id}>{team.name}</option>)}</select>
