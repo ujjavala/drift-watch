@@ -30,6 +30,7 @@ On first visit, DriftWatch opens an isolated Northstar sample workspace automati
 - Query tenant-scoped findings, evidence and scan data through the local MCP server; evidence search includes source links for OpenClaw.
 - Configure an admin-controlled monitoring schedule, inspect run history, and manually run a monitoring cycle.
 - Configure exact-team stakeholder routes and create auditable in-app assignments during monitoring; no external messages are sent.
+- Optional Chrome on-device Prompt API assistance suggests dismissal categories; if unavailable, an authenticated backend fallback classifies conservatively. Suggestions require human confirmation and never dismiss findings or change rules automatically.
 
 The scanner is heuristic, not an AI model or a fully inferred organisational knowledge graph. Dependency links are entered by users; findings require human review. The only external source currently imported is a small, manual, read-only sample from public Apache Jira; private Jira, Slack, Teams, GitHub and other provider connectors, PDF/DOCX extraction, audio/image analysis, email/push delivery and background source ingestion are not implemented. Scheduled monitoring is available through the optional backend worker. OpenClaw AgentSkills and setup instructions are in [OPENCLAW_SETUP.md](OPENCLAW_SETUP.md). See [INTEGRATIONS.md](INTEGRATIONS.md) for integration status.
 

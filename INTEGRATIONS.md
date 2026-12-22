@@ -10,6 +10,12 @@ Each issue is stored as tenant-scoped evidence with a link to the public Jira pa
 
 After either path, the local MCP server can search the same evidence and return its source link to OpenClaw. Jira loading is available through the web app: the sample route is fixed to five Kafka issues in a local demo workspace, while the configurable public-project import requires an authenticated admin. MCP does not have an import tool. The MCP server is a trusted local process with no client sign-in, so only connect it to a trusted local client.
 
+## Available: optional Chrome on-device feedback assistance
+
+The finding-review drawer can ask Chrome's built-in Prompt API to suggest a dismissal category. It uses Chrome's on-device model when available, reports model availability and download progress, and requires the user to confirm the category before dismissing. The browser integration sends only the finding title/type and dismissal reason to the on-device prompt; it does not inspect evidence locally unless explicitly included in that prompt.
+
+When Chrome's Prompt API is unavailable, downloadable without confirmation, unsupported, or fails, DriftWatch falls back to an authenticated deterministic classification endpoint in the backend. The fallback is not an external AI model. It uses conservative keyword rules and defaults to `other`. Suggestions never dismiss findings or change scan rules automatically.
+
 ## Not implemented
 
 There is no connector for private Jira sites or projects, Confluence, Slack, Teams, GitHub, Telegram or email. There are no webhooks, background source syncs, comment/attachment ingestion, or outbound messages. Do not enter third-party credentials or describe these services as connected.

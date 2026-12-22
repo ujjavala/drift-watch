@@ -517,3 +517,25 @@ def test_public_jira_demo_is_fixed_demo_scoped_and_resettable(monkeypatch):
     unavailable = visitor.post("/api/demo/jira/load", headers=headers)
     assert unavailable.status_code == 404
     assert calls == [("KAFKA", 5), ("KAFKA", 5)]
+
+
+def test_feedback_classification_fallback():
+    classified = client.post("/api/ai/feedback-classify", json={
+        "reason": "PDF extraction returned an empty result",
+        "finding_title": "Security review needed",
+        "finding_type": "security_governance",
+    }, headers=csrf_headers())
+    assert classified.status_code == 200
+    assert classified.json() == {"category": "evidence_quality", "source": "driftwatch-backend"}
+
+    outsider = TestClient(app)
+    outsider.post("/api/auth/register", json={
+        "organization": "AI Fallback Org",
+        "email": "ai-fallback@example.com",
+        "password": "CorrectHorseBattery9!",
+    })
+    assert outsider.post("/api/ai/feedback-classify", json={
+        "reason": "This is covered by another team",
+        "finding_title": "Shared capability",
+        "finding_type": "overlap",
+    }, headers={"X-CSRF-Token": outsider.cookies["dw_csrf"]}).json()["category"] == "duplicate"

@@ -40,7 +40,7 @@ The implemented screens cover:
 - Upload TXT and Markdown files with details about the team, project, author and source.
 - Let visitors add five public Kafka Jira issues to the Northstar demo, or let an admin import five issues from another public Apache Jira project. Each record keeps its issue link so people and OpenClaw can check the original.
 - Record dependencies and decisions, then update or remove them.
-- Review an audit log and acknowledge, investigate, resolve or assign findings. Dismissals capture a category and reason; unchanged signals stay suppressed, while materially changed candidates reopen.
+- Review an audit log and acknowledge, investigate, resolve or assign findings. Dismissals capture a category and reason; Chrome on-device AI can suggest the category first, with a backend fallback for unsupported browsers. Unchanged signals stay suppressed, while materially changed candidates reopen.
 - Review in-app notifications and record why one was dismissed.
 - Let an admin schedule checks and send matching findings to team contacts as in-app assignments. The app records these actions for later review.
 
@@ -104,8 +104,8 @@ Admins can also schedule checks and send matching findings to team contacts as i
 
 Application tests used disposable SQLite and PostgreSQL databases with made-up organisation data. In Docker, an admin imported three live issue summaries from Apache Kafka's public Jira project, and a fresh Northstar demo loaded five more. The records appeared in DriftWatch with links to their public Jira pages; resetting the demo removed its five Jira records and kept the Northstar sample. The requests used no Jira credentials and did not write to Jira. The checks that passed were:
 
-- **Backend:** the current thirteen-test workflow suite passed locally, including categorized dismissal reasons, long-reason storage, fingerprint suppression/reopening, legacy-schema adoption, OpenClaw feedback scoping, and monitoring suppression counts. The earlier Docker run passed eleven tests before the feedback feature; one Starlette/httpx deprecation warning remains.
-- **Frontend:** the TypeScript check, production build and three Evidence Library component tests passed in Docker's Node 22 build stage. The screenshot workflow also exercised the demo loader in a real browser; there is no automated browser end-to-end suite yet.
+- **Backend:** the fourteen-test workflow suite passed locally, including categorized dismissal reasons, long-reason storage, fingerprint suppression/reopening, legacy-schema adoption, OpenClaw feedback scoping, monitoring suppression counts, and backend fallback classification.
+- **Frontend:** the TypeScript check, production build and seven Vitest tests passed in Docker's Node 22 build stage. The tests cover the Evidence Library and Chrome on-device feedback assistance. The screenshot workflow also exercised the demo loader in a real browser; there is no automated browser end-to-end suite yet.
 - **Database migrations:** the earlier Compose check upgraded PostgreSQL through `0003_monitoring`; a disposable SQLite database at that revision now verifies `0004_dismissal_feedback` adds its columns and preserves legacy reasons.
 - **Docker Compose:** the backend and web images built, and the PostgreSQL, backend, monitoring worker and web services started in an isolated Compose project. The database became healthy, the API and web-to-API health checks passed, the frontend served its app shell, and PostgreSQL reached migration `0003_monitoring`.
 - **MCP tools:** a prior Python test client called the original seven tools. The current workflow regression confirms nine tools are registered and directly tests the two new feedback functions, including tenant isolation. The expanded list has not yet been re-probed over stdio.

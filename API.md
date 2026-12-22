@@ -25,6 +25,7 @@ Base path: `/api`. Interactive schema: `/docs`.
 - `GET /notifications`, `POST /notifications/{id}/actions` with `acknowledge` or `dismiss` (reason required)
 - `POST /demo/start` (local-development only; creates an isolated sample workspace and session without credentials)
 - `POST /demo/load`, `POST /demo/reset` (reset removes demo-owned records, preserves customer-owned records, then reloads the seed)
+- `POST /ai/feedback-classify` suggests a dismissal category from a reason and finding context using deterministic backend fallback rules. It is authenticated and tenant-scoped; the browser calls it only after Chrome on-device assistance is unavailable or fails. Suggestions do not dismiss findings or change rules.
 
 Each scan stores a stable fingerprint over the candidate, rule version, and supporting evidence. Exact dismissed fingerprints remain suppressed; a materially changed dismissed candidate reopens and is re-notified. Legacy dismissed findings keep their status on the first scan after migration.
 

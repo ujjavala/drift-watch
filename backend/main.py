@@ -356,7 +356,7 @@ class DecisionUpdate(BaseModel):
     decision: str | None = Field(default=None, min_length=2, max_length=4000)
     rationale: str | None = Field(default=None, max_length=4000)
     initiative_id: str | None = None
-    evidence_id: str | None = None
+    evidence_id: str | None = Field(default=None, max_length=320)
     status: str | None = Field(default=None, pattern="^(Proposed|Accepted|Superseded)$")
     owner: str | None = Field(default=None, max_length=320)
 
@@ -1657,3 +1657,37 @@ def respond_to_notification(notification_id: str, payload: NotificationAction, u
         ))
         db.commit()
         return {"id": notification.id, "status": notification.status, "response": notification.response}
+
+
+class FeedbackClassification(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+    finding_title: str = Field(default="", max_length=240)
+    finding_type: str = Field(default="", max_length=60)
+
+
+FeedbackCategory = Literal[
+    "false_positive", "stale_evidence", "duplicate", "expected_behavior", "evidence_quality", "other",
+]
+
+
+def classify_dismissal_feedback(payload: FeedbackClassification) -> FeedbackCategory:
+    text = f"{payload.reason} {payload.finding_title} {payload.finding_type}".casefold()
+    if any(token in text for token in ("extraction", "format", "pdf", "docx", "word", "scan failed", "empty result", "could not read", "wrong text")):
+        return "evidence_quality"
+    if any(token in text for token in ("duplicate", "already covered", "covered by", "already tracked", "same finding", "same issue", "another team already")):
+        return "duplicate"
+    if any(token in text for token in ("stale", "old", "outdated", "no longer", "already delivered", "already resolved")):
+        return "stale_evidence"
+    if any(token in text for token in ("expected", "intentional", "by design", "working as intended", "acceptable")):
+        return "expected_behavior"
+    if any(token in text for token in ("false positive", "not applicable", "wrong finding", "incorrect", "not relevant")):
+        return "false_positive"
+    return "other"
+
+
+@app.post("/api/ai/feedback-classify")
+def feedback_classify(payload: FeedbackClassification, user: Annotated[User, Depends(current_user)]):
+    payload.reason = payload.reason.strip()
+    if not payload.reason:
+        raise HTTPException(422, "A reason is required")
+    return {"category": classify_dismissal_feedback(payload), "source": "driftwatch-backend"}
