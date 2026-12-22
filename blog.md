@@ -106,7 +106,7 @@ Admins can schedule checks and send matching findings to team contacts as in-app
 
 Validation uses synthetic organizations and disposable databases. The backend workflow suite passes 15 tests, including tenant-scoped recent finding events and dismissal re-raise behavior. The frontend TypeScript check, production build and eight Vitest tests pass on Node.js 24.24.0. SQLite migrations upgrade through `0005_split_finding_fingerprints`, including an upgrade check from a `0004_dismissal_feedback` schema. The MCP regression verifies ten registered tools and tenant isolation for feedback and recent-event data. OpenClaw discovers all five skills when the repository is configured as its workspace. Public Jira imports use anonymous read-only requests and preserve links to Apache's public issue pages.
 
-More setup detail is in [OPENCLAW_SETUP.md](OPENCLAW_SETUP.md), [MCP_SETUP.md](MCP_SETUP.md) and [TESTING.md](TESTING.md).
+More setup detail is in [OPENCLAW_SETUP.md](https://github.com/ujjavala/drift-watch/blob/main/OPENCLAW_SETUP.md), [MCP_SETUP.md](https://github.com/ujjavala/drift-watch/blob/main/MCP_SETUP.md) and [TESTING.md](https://github.com/ujjavala/drift-watch/blob/main/TESTING.md).
 
 ## Demo
 
