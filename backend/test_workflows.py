@@ -170,13 +170,14 @@ def test_dismissal_feedback_is_scoped_visible_to_openclaw_and_fingerprint_aware(
     assert notification_audit["reason"] == notification_reason.strip()
 
     monkeypatch.setenv("DRIFTWATCH_MCP_ORGANIZATION_ID", organization_id)
-    from mcp_server import list_dismissal_feedback, summarize_dismissal_feedback
+    from mcp_server import list_dismissal_feedback, list_recent_finding_events, summarize_dismissal_feedback
     from mcp_server import mcp
 
     import asyncio
     tool_names = {tool.name for tool in asyncio.run(mcp.list_tools())}
-    assert len(tool_names) == 9
-    assert {"list_dismissal_feedback", "summarize_dismissal_feedback"} <= tool_names
+    assert len(tool_names) == 10
+    assert {"list_dismissal_feedback", "list_recent_finding_events",
+            "summarize_dismissal_feedback"} <= tool_names
     feedback = list_dismissal_feedback()
     assert len(feedback) == 1
     assert feedback[0]["finding_id"] == dependency_finding["id"]
@@ -245,6 +246,12 @@ def test_dismissal_feedback_is_scoped_visible_to_openclaw_and_fingerprint_aware(
     assert len(reopened_events) == 1
     assert reopened_events[0]["reason"] == reason.strip()
     assert reopened_events[0]["feedback_category"] == "false_positive"
+    recent_finding_events = list_recent_finding_events(hours=168, limit=100)
+    recent_reopen = next(item for item in recent_finding_events
+                         if item["finding_id"] == dependency_finding["id"]
+                         and item["action"] == "finding_reopened")
+    assert recent_reopen["reason"] == reason.strip()
+    assert recent_reopen["feedback_category"] == "false_positive"
 
     repeated_material_change_scan = visitor.post("/api/scan", headers=headers)
     assert repeated_material_change_scan.status_code == 200
@@ -280,6 +287,7 @@ def test_dismissal_feedback_is_scoped_visible_to_openclaw_and_fingerprint_aware(
             main.User.email == outsider_identity["email"])).organization_id
     monkeypatch.setenv("DRIFTWATCH_MCP_ORGANIZATION_ID", outsider_org)
     assert list_dismissal_feedback() == []
+    assert list_recent_finding_events() == []
 
 
 def test_tenant_isolation_and_csrf():

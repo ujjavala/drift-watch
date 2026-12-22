@@ -1,5 +1,6 @@
 """Trusted local MCP facade over DriftWatch monitoring and its shared database."""
 import os
+from datetime import datetime, timedelta, timezone
 
 from mcp.server.fastmcp import FastMCP
 from sqlalchemy import and_, case, func, select
@@ -85,6 +86,37 @@ def get_monitoring_status() -> dict:
         return {"schedule": monitoring_schedule_view(schedule),
                 "latest_run": monitoring_run_view(latest_run) if latest_run else None,
                 "enabled_routes": len(enabled_routes)}
+
+
+@mcp.tool()
+def list_recent_finding_events(hours: int = 168, limit: int = 100) -> list[dict]:
+    """List recent audit events for this organization's findings without changing state."""
+    organization_id = configured_organization()
+    hours = max(1, min(hours, 720))
+    limit = max(1, min(limit, 100))
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)
+    query = select(AuditEvent, Finding).join(
+        Finding,
+        and_(Finding.id == AuditEvent.finding_id,
+             Finding.organization_id == AuditEvent.organization_id),
+    ).where(
+        AuditEvent.organization_id == organization_id,
+        AuditEvent.created_at >= cutoff,
+    ).order_by(AuditEvent.created_at.desc()).limit(limit)
+    with Session() as db:
+        rows = db.execute(query)
+        return [{
+            "finding_id": finding.id,
+            "title": finding.title,
+            "type": finding.type,
+            "status": finding.status,
+            "teams": finding.teams,
+            "action": event.action,
+            "feedback_category": event.feedback_category,
+            "reason": event.reason or "",
+            "actor": event.actor,
+            "created_at": event.created_at.isoformat(),
+        } for event, finding in rows]
 
 
 @mcp.tool()

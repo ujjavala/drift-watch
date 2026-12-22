@@ -18,4 +18,4 @@ When Chrome's Prompt API is unavailable, downloadable without confirmation, unsu
 
 ## Not implemented
 
-There is no connector for private Jira sites or projects, Confluence, Slack, Teams, GitHub, Telegram or email. There are no webhooks, background source syncs, comment/attachment ingestion, or outbound messages. Do not enter third-party credentials or describe these services as connected.
+There is no app-level image/audio ingestion, image indexing, or OCR. The `driftwatch-diagram-review` OpenClaw skill can compare an image attached in chat with saved text evidence when a vision-capable model is configured; it is advisory, read-only, and does not persist the image or create findings. Model-backed image analysis has not yet been verified end-to-end. There is no connector for private Jira sites or projects, Confluence, Slack, Teams, GitHub, Telegram or email. There are no webhooks, background source syncs, comment/attachment ingestion, or outbound messages. Do not enter third-party credentials or describe these services as connected.

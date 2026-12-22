@@ -1,6 +1,6 @@
 # OpenClaw integration
 
-DriftWatch now includes an OpenClaw-ready local stdio MCP server, organization-scoped monitoring and feedback tools, three repository skills, and an admin-controlled scheduled-monitoring worker. OpenClaw is optional: the web app and scheduler work without it.
+DriftWatch now includes an OpenClaw-ready local stdio MCP server, organization-scoped monitoring and feedback tools, five repository skills, and an admin-controlled scheduled-monitoring worker. OpenClaw is optional: the web app and scheduler work without it.
 
 ## What is delivered
 
@@ -9,7 +9,9 @@ DriftWatch now includes an OpenClaw-ready local stdio MCP server, organization-s
 - OpenClaw can call `run_monitoring_cycle`, `get_monitoring_status`, and `list_routed_assignments` through the DriftWatch MCP server.
 - OpenClaw can inspect categorized dismissal feedback and aggregate patterns with read-only tools. Exact unchanged candidates remain suppressed; materially changed candidates reopen. OpenClaw cannot change scan rules or finding state.
 - After a workspace admin imports public Apache Jira issues—or a visitor loads the Kafka sample in the Northstar demo—OpenClaw can find them with `search_evidence` and see each original issue link.
-- Three OpenClaw AgentSkills are included under `skills/`: `driftwatch-monitor`, `driftwatch-routing`, and `driftwatch-feedback`.
+- Five OpenClaw AgentSkills are included under `skills/`: `driftwatch-monitor`, `driftwatch-routing`, `driftwatch-feedback`, `driftwatch-radar`, and `driftwatch-diagram-review`.
+- `driftwatch-radar` combines recent finding events, current findings, monitoring status, unread assignments, and dismissal trends into a read-only report. It does not start scans or schedule reports.
+- `driftwatch-diagram-review` compares a diagram attached in the OpenClaw conversation with saved text evidence. It requires a vision-capable configured model; the image is not uploaded to or retained by DriftWatch, and the skill does not create findings or alter records.
 
 Jira importing is done through the DriftWatch web app, not an MCP tool. The admin path is authenticated; the demo path is fixed to five public Kafka issues and works only in the non-production sample workspace. Neither connects to private Jira or runs an automatic sync. Routing does not send email, chat messages, webhooks, or other external notifications. A recipient is a configured stakeholder label/contact, not proof of a registered DriftWatch account or message delivery. The scanner uses deterministic rules over stored evidence; findings need human review.
 
@@ -38,16 +40,16 @@ In local development, start the scheduled worker from `backend/` with the same d
 
 ## Skills and actual verification
 
-When the repository is the OpenClaw workspace, its `skills/` directory is a workspace skill root. Start a new session or refresh skills after changing them, verify discovery with `openclaw skills list`, then invoke `/driftwatch-monitor`, `/driftwatch-routing`, or `/driftwatch-feedback` and confirm the agent uses the corresponding DriftWatch MCP tools. Limit tool access to trusted sessions.
+When the repository is the OpenClaw workspace, its `skills/` directory is a workspace skill root. Start a new session or refresh skills after changing them and verify discovery with `openclaw skills list`. Try `/driftwatch-radar` for a weekly summary or `/driftwatch-diagram-review` with a sanitized, chat-attached architecture diagram and a vision-capable model. The diagram skill pauses for confirmation before processing potentially sensitive imagery and never persists the image. Keep tool access limited to trusted sessions.
 
 ### Local smoke-test results
 
 Application and MCP checks used a disposable SQLite database and synthetic organization, not customer data.
 
-- **MCP tools:** A Python MCP client initialized the stdio server and validated the original seven tools. The current workflow regression directly exercises both new feedback functions, including tenant scoping; the expanded nine-tool inventory has not yet been re-probed through the MCP transport.
+- **MCP tools:** A Python MCP client previously validated the original seven tools. The current workflow regression verifies that ten tools are registered and directly exercises the new dismissal-feedback and recent-finding-events functions, including organization scoping. The expanded ten-tool inventory has not yet been re-probed through the MCP transport.
 - **Public Jira evidence:** The isolated Docker/PostgreSQL app imported three live Apache Kafka issues without credentials. A search through the shared MCP evidence implementation returned an imported issue and its public Jira URL.
-- **OpenClaw CLI:** The prior `openclaw mcp doctor driftwatch --probe` reported `driftwatch: ok`; `openclaw mcp probe driftwatch --json` found the original seven tools with no diagnostics. The current nine-tool inventory and third skill should be re-probed after refreshing the Gateway's skill cache.
-- **OpenClaw Gateway:** An isolated OpenClaw 2026.12.17 Gateway started on loopback and its authenticated RPC health check passed. A Gateway-hosted agent turn was attempted but could not call a tool because the isolated profile had no model configured. Gateway-hosted DriftWatch tool invocation remains unverified.
+- **OpenClaw skills:** An isolated OpenClaw 2026.12.17 profile configured to use this repository as its workspace discovered all five DriftWatch skills. This verifies skill discovery, not model execution.
+- **OpenClaw CLI and Gateway:** The prior `openclaw mcp doctor driftwatch --probe` reported `driftwatch: ok`; its earlier probe found the original seven tools. The expanded ten-tool stdio inventory has not yet been re-probed. An isolated Gateway's authenticated loopback health check passed, but no model was configured, so radar execution and vision-based diagram review remain unverified end-to-end.
 - **Claude Code:** `claude mcp list` reported the DriftWatch server connected. An agent turn was attempted but stopped before inference because the account reported insufficient credits.
 - **Copilot CLI:** A real read-only agent turn invoked `driftwatch-get_monitoring_status` and returned `enabled: false`, `interval_minutes: 60`.
 
